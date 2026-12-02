@@ -23,7 +23,12 @@ const MEAL_FALLBACKS = {
   openrouter: ["google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free"]
 };
 const VISION_FALLBACKS = {
-  openrouter: ["google/gemma-4-31b-it:free", "nvidia/nemotron-3.5-super-vl:free"]
+  openrouter: [
+    "google/gemma-4-31b-it:free",
+    "google/gemma-4-26b-a4b-it:free",
+    "nvidia/nemotron-3.5-super-vl:free",
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+  ]
 };
 
 function visionModelFor(provider, requested) {
@@ -34,7 +39,7 @@ function visionModelFor(provider, requested) {
 
 function visionCandidates(provider, primary) {
   const list = [primary, ...(VISION_FALLBACKS[provider] || [])].filter(Boolean);
-  return [...new Set(list)].slice(0, provider === "openrouter" ? 2 : 1);
+  return [...new Set(list)].slice(0, provider === "openrouter" ? 4 : 1);
 }
 
 const SYSTEM = [
@@ -341,7 +346,7 @@ export default async function handler(req, res) {
           model: candidate,
           messages,
           temperature: isMealTask ? 0 : 0.2,
-          max_tokens: 1200
+          max_tokens: isVision ? 4000 : 1200
         })
       });
     } catch {

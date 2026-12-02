@@ -167,7 +167,7 @@ await check("visão do OpenRouter tenta o segundo modelo quando o primeiro volta
   emptyVisionModels.clear();
   assert(res.statusCode === 200, `status ${res.statusCode}`);
   assert(calls.length === 2, `esperava 2 tentativas, houve ${calls.length}`);
-  assert(calls[1].body.model === "nvidia/nemotron-3.5-super-vl:free", "modelo de reserva");
+  assert(calls[1].body.model === "google/gemma-4-26b-a4b-it:free", "modelo de reserva");
   assert(res.body.answer === "resposta de teste", "resposta do reserva");
 });
 
