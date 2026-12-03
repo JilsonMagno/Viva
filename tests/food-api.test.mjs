@@ -24,6 +24,9 @@ function request(body, headers = {}) {
 
 const calls = [];
 const cacheStore = new Map();
+let saveAuth = null;
+let saveCalls = 0;
+let touchAuth = null;
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (url, options = {}) => {
   const target = String(url);
@@ -34,6 +37,8 @@ globalThis.fetch = async (url, options = {}) => {
     return { ok: true, json: async () => (row ? [row] : []) };
   }
   if (target.includes("/rest/v1/rpc/viva_save_food")) {
+    saveCalls += 1;
+    saveAuth = options.headers.Authorization;
     const body = JSON.parse(options.body);
     cacheStore.set(body.p_query, {
       query: body.p_query,
@@ -45,7 +50,10 @@ globalThis.fetch = async (url, options = {}) => {
     });
     return { ok: true, json: async () => ({}) };
   }
-  if (target.includes("/rest/v1/rpc/viva_touch_food")) return { ok: true, json: async () => ({}) };
+  if (target.includes("/rest/v1/rpc/viva_touch_food")) {
+    touchAuth = options.headers.Authorization;
+    return { ok: true, json: async () => ({}) };
+  }
   calls.push(target);
   const query = new URL(target).searchParams.get("search_terms");
   if (query === "esfihas") return { ok: true, json: async () => ({ products: [] }) };
@@ -96,6 +104,7 @@ globalThis.fetch = async (url, options = {}) => {
   };
 };
 
+process.env.SUPABASE_SERVICE_ROLE_KEY = "service-role-test";
 const { default: handler } = await import("../api/food.mjs?food-test");
 
 await check("GET informa a fonte", async () => {
@@ -133,6 +142,7 @@ await check("alimento encontrado usa valores por 100 g", async () => {
   assert(res.body.food.source === "Open Food Facts", "fonte");
   assert(calls.length === 1, "uma busca");
   assert(calls[0].includes("search_terms=esfiha"), "termo pesquisado");
+  assert(saveAuth === "Bearer service-role-test", "cache deve usar credencial de servidor");
 });
 
 await check("plural é padronizado para o singular", async () => {
@@ -177,6 +187,7 @@ await check("segunda busca usa a tabela de cache", async () => {
   assert(second.statusCode === 200, `segunda busca ${second.statusCode}`);
   assert(second.body.food.name === "Esfiha de carne", "nome veio do cache");
   assert(calls.length === afterFirst, "não deveria consultar o Open Food Facts de novo");
+  assert(touchAuth === "Bearer service-role-test", "contagem do cache deve usar credencial de servidor");
 });
 
 await check("sem resultado devolve 404", async () => {
@@ -201,9 +212,23 @@ await check("produto sem macros completos é ignorado", async () => {
   assert(res.body.found === false, "found");
 });
 
+await check("sem service role, a busca funciona mas não grava no cache", async () => {
+  const previous = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const { default: handlerNoService } = await import("../api/food.mjs?food-no-service");
+  const before = saveCalls;
+  const res = response();
+  await handlerNoService(request({ name: "esfiha cache off" }), res);
+  if (previous === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+  else process.env.SUPABASE_SERVICE_ROLE_KEY = previous;
+  assert(res.statusCode === 200, `status ${res.statusCode}`);
+  assert(res.body.found === true, "busca deve continuar funcionando");
+  assert(saveCalls === before, "não deveria gravar no cache sem service role");
+});
+
 globalThis.fetch = originalFetch;
 if (failed) {
   console.error(`\n${failed} falha(s).`);
   process.exit(1);
 }
-console.log("\n11 verificações ok, 0 falha(s).");
+console.log("\n12 verificações ok, 0 falha(s).");

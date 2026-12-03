@@ -53,6 +53,12 @@ async function asAnon() {
   await db.query("select set_config('request.jwt.claims', '', false)");
 }
 
+async function asService() {
+  await db.exec("reset role");
+  await db.exec("set role service_role");
+  await db.query("select set_config('request.jwt.claims', $1, false)", [JSON.stringify({ role: "service_role" })]);
+}
+
 async function asAnonymous(id) {
   await db.exec("reset role");
   await db.exec("set role authenticated");
@@ -69,12 +75,16 @@ console.log("\nRLS da Viva (Postgres real via PGlite)\n");
 await db.exec(`
   create role anon nologin;
   create role authenticated nologin;
+  create role service_role nologin bypassrls;
   create schema auth;
   create table auth.users (id uuid primary key, email text);
   create function auth.uid() returns uuid language sql stable as $$
     select (nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub')::uuid
   $$;
-  grant usage on schema public to anon, authenticated;
+  create function auth.role() returns text language sql stable as $$
+    select coalesce(nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'role', '')
+  $$;
+  grant usage on schema public to anon, authenticated, service_role;
 `);
 
 try {
@@ -293,8 +303,27 @@ await check("14. usuário autenticado lê o cache, mas não escreve direto na ta
   assert(updateDenied, "update direto deveria ser negado");
 });
 
-await check("15. RPC grava, atualiza e conta o uso do cache", async () => {
+await check("15. usuário autenticado não executa as RPCs de escrita do cache", async () => {
   await asUser(A);
+  let saveDenied = false;
+  try {
+    await db.query("select public.viva_save_food('chia', '{\"name\":\"Chia\",\"kcal\":455,\"protein\":17.9,\"carbs\":9.8,\"fat\":31}'::jsonb, true, 'Open Food Facts', null)");
+  } catch (error) {
+    saveDenied = error.code === "42501";
+  }
+  assert(saveDenied, "viva_save_food deveria negar authenticated");
+
+  let touchDenied = false;
+  try {
+    await db.query("select public.viva_touch_food('big mac')");
+  } catch (error) {
+    touchDenied = error.code === "42501";
+  }
+  assert(touchDenied, "viva_touch_food deveria negar authenticated");
+});
+
+await check("16. service_role grava, atualiza e conta o uso do cache", async () => {
+  await asService();
   const chia = JSON.stringify({ name: "Chia", kcal: 455, protein: 17.9, carbs: 9.8, fat: 31, servingGrams: 250 });
   await db.query("select public.viva_save_food($1, $2::jsonb, true, $3, $4)", ["chia", chia, "Open Food Facts", "https://world.openfoodfacts.org/product/2"]);
   const saved = await db.query("select food, found, source_url from public.viva_foods where query = 'chia'");
