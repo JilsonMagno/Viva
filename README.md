@@ -52,7 +52,7 @@ Testes:
 - O app carrega a configuração pública, a sessão do Supabase e, se houver, a configuração da IA. O dashboard renderiza no máximo 30 dias por vez.
 - A foto do prato usa um modelo gratuito com visão e um modelo de reserva; é reduzida no navegador para no máximo 1280 px e JPEG com qualidade ~0,82 antes de sair do dispositivo.
 - A interpretação de refeição usa um modelo gratuito de texto/visão (`google/gemma-4-31b-it:free` no OpenRouter) e cai para `google/gemma-4-26b-a4b-it:free` se o primeiro não devolver JSON válido. O parser local só entra quando a IA está desligada ou falha.
-- O service worker guarda a casca do app; a versão atual é `viva-v2.24.1`.
+- O service worker guarda a casca do app; a versão atual é `viva-v2.24.2`.
 
 ## O que depende da sua conta (não consigo criar por você)
 
@@ -186,7 +186,7 @@ O registro é **IA-first** quando a IA está ligada: a mensagem de refeição é
 
 No celular, ao tocar no campo de mensagem, o chat ocupa a tela acima do teclado. Cabeçalho, sugestões, aviso e abas saem de cena; o histórico fica visível e rola para a última mensagem enquanto você digita. Ao sair do campo, a tela volta ao normal.
 
-Perfis antigos com a IA incluída disponível e sem escolha registrada ligam a IA automaticamente. Quem desligar em Perfil fica desligado e recebe uma orientação clara no chat, em vez de “Ainda não entendi”.
+Novos usuários começam com a IA desligada, mesmo quando a IA incluída está disponível. Perfis antigos com `aiEnabled: true` continuam ligados; perfis desligados, inclusive com `aiChoice: "auto"` legado, continuam desligados até o usuário ligar em Perfil. Quem desligar em Perfil fica desligado e recebe uma orientação clara no chat, em vez de “Ainda não entendi”.
 
 A pesquisa na web só entra em temas de saúde ou quando o usuário pede explicitamente. Mensagens curtas como “Testando”, “oi” e “obrigado” recebem resposta curta, sem fontes e sem discurso de redirecionamento.
 

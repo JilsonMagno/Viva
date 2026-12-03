@@ -18,7 +18,7 @@
   const LS_PKCE = "viva.pkce.v2";
   const LS_VIEW = "viva.view.v2";
   const VERSION = 2;
-  const APP_VERSION = "2.24.1";
+  const APP_VERSION = "2.24.2";
   const SAVE_DELAY = 700;
   const CHAT_MAX = 60;
 
@@ -149,7 +149,7 @@
   function emptyState() {
     return {
       version: VERSION,
-      profile: { name: "", age: null, heightCm: null, weightKg: null, goal: "maintain", aiEnabled: false, aiChoice: "auto", onboardedAt: null },
+      profile: { name: "", age: null, heightCm: null, weightKg: null, goal: "maintain", aiEnabled: false, aiChoice: "off", onboardedAt: null },
       targets: null,
       days: {},
       weights: [],
@@ -165,10 +165,13 @@
   function migrate(raw) {
     const base = emptyState();
     if (!raw || typeof raw !== "object") return base;
+    const rawProfile = raw.profile && typeof raw.profile === "object" ? raw.profile : {};
+    const profile = { ...base.profile, ...rawProfile };
+    if (!Object.prototype.hasOwnProperty.call(rawProfile, "aiChoice")) profile.aiChoice = profile.aiEnabled ? "on" : "off";
     const state = {
       ...base,
       ...raw,
-      profile: { ...base.profile, ...(raw.profile || {}) },
+      profile,
       targets: raw.targets && typeof raw.targets === "object" ? raw.targets : null,
       days: raw.days && typeof raw.days === "object" ? raw.days : {},
       weights: Array.isArray(raw.weights) ? raw.weights : [],
@@ -530,7 +533,7 @@
     show("screen-main");
     setView(currentView || localStorage.getItem(LS_VIEW) || "hoje");
     renderAll();
-    loadAIServerConfig().then(enableAIOnce);
+    loadAIServerConfig();
   }
 
   function setView(view) {
@@ -618,10 +621,8 @@
     const button = $("#onb-submit");
     button.disabled = true;
     button.textContent = "Salvando…";
-    await loadAIServerConfig();
     state = emptyState();
-    const aiEnabled = !!(AI_SERVER || loadAIKey());
-    state.profile = { ...profile, aiEnabled, aiChoice: aiEnabled ? "on" : "auto", onboardedAt: nowIso() };
+    state.profile = { ...profile, aiEnabled: false, aiChoice: "off", onboardedAt: nowIso() };
     state.targets = calcTargets(profile);
     state.weights = [{ date: ymd(), kg: profile.weightKg }];
     const ok = await saveNow();
@@ -1773,16 +1774,6 @@
     return !!activeAIConfig()?.vision;
   }
 
-  function enableAIOnce() {
-    if (!state?.profile || state.profile.aiEnabled || state.profile.aiChoice === "off") return;
-    if (!AI_SERVER && !loadAIKey()) return;
-    state.profile.aiEnabled = true;
-    state.profile.aiChoice = "on";
-    queueSave();
-    renderChat();
-    renderAISettings();
-  }
-
   async function loadAIServerConfig() {
     if (!AI_ENDPOINT) return null;
     try {
@@ -1797,7 +1788,7 @@
     }
     if (AI_ENDPOINT && !AI_SERVER && !loadAIKey() && state?.profile?.aiEnabled) {
       state.profile.aiEnabled = false;
-      state.profile.aiChoice = "auto";
+      state.profile.aiChoice = "off";
       queueSave();
       renderChat();
     }
@@ -2323,7 +2314,6 @@
 
   async function handleMessage(text) {
     if (!state.profile.aiEnabled && AI_ENDPOINT && !AI_SERVER && !loadAIKey()) await loadAIServerConfig();
-    enableAIOnce();
     const norm = normalize(text);
     const question = isQuestion(text);
     const shopping = parseBudgetQuestion(text);
@@ -3443,7 +3433,7 @@
     clearAIKey();
     if (state?.profile) {
       state.profile.aiEnabled = !!AI_SERVER;
-      state.profile.aiChoice = AI_SERVER ? "on" : "auto";
+      state.profile.aiChoice = AI_SERVER ? "on" : "off";
     }
     const toggle = $("#pf-ai");
     if (toggle) toggle.checked = !!state?.profile?.aiEnabled;
