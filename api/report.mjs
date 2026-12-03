@@ -5,6 +5,20 @@ const SUPABASE_KEY = process.env.SUPABASE_ANON_KEY || "sb_publishable__fM5rGKVNv
 const TABLE = "viva_reports";
 const MAX_MESSAGE = 8000;
 const MAX_CONTEXT = 24000;
+const MAX_BODY = 65536;
+const KINDS = new Set(["chat", "photo", "meal", "other"]);
+const CONTEXT_KEYS = [
+  "app",
+  "createdAt",
+  "screen",
+  "answer",
+  "conversation",
+  "profile",
+  "targets",
+  "today",
+  "userAgent",
+  "url"
+];
 
 function json(res, status, body) {
   res.status(status);
@@ -23,6 +37,19 @@ function readBody(req) {
 
 function clip(value, max) {
   return String(value || "").slice(0, max);
+}
+
+function plainObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function contextFrom(body) {
+  const source = plainObject(body.context) ? body.context : body;
+  const context = {};
+  for (const key of CONTEXT_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(source, key)) context[key] = source[key];
+  }
+  return context;
 }
 
 export default async function handler(req, res) {
@@ -50,23 +77,55 @@ export default async function handler(req, res) {
     return;
   }
 
+  const declaredSize = Number(req.headers?.["content-length"] || 0);
+  if (Number.isFinite(declaredSize) && declaredSize > MAX_BODY) {
+    json(res, 413, { error: "payload_too_large" });
+    return;
+  }
+
   const body = readBody(req);
-  if (!body || typeof body !== "object") {
+  if (!plainObject(body)) {
     json(res, 400, { error: "invalid_body" });
+    return;
+  }
+
+  const bodySize = JSON.stringify(body).length;
+  if (bodySize > MAX_BODY) {
+    json(res, 413, { error: "payload_too_large" });
+    return;
+  }
+
+  if (body.context !== undefined && !plainObject(body.context)) {
+    json(res, 400, { error: "invalid_context" });
+    return;
+  }
+
+  const kind = clip(body.kind || "chat", 40).trim().toLowerCase();
+  if (!KINDS.has(kind)) {
+    json(res, 400, { error: "invalid_kind" });
+    return;
+  }
+
+  const message = typeof body.question === "string" ? body.question : "";
+  if (message.length > MAX_MESSAGE) {
+    json(res, 413, { error: "message_too_large" });
+    return;
+  }
+
+  const context = contextFrom(body);
+  const contextSize = JSON.stringify(context).length;
+  if (contextSize > MAX_CONTEXT) {
+    json(res, 413, { error: "context_too_large" });
     return;
   }
 
   const report = {
     user_id: user.id,
     app_version: clip(body.version, 40),
-    kind: clip(body.kind || "chat", 40),
-    message: clip(body.question, MAX_MESSAGE),
-    context: body.context && typeof body.context === "object" ? body.context : body
+    kind,
+    message,
+    context
   };
-  const contextSize = JSON.stringify(report.context).length;
-  if (contextSize > MAX_CONTEXT) {
-    report.context = { truncated: true, size: contextSize };
-  }
 
   const insert = await fetch(`${SUPABASE_URL}/rest/v1/${TABLE}`, {
     method: "POST",
@@ -80,7 +139,12 @@ export default async function handler(req, res) {
   }).catch(() => null);
 
   if (!insert || !insert.ok) {
-    console.error("viva_report_fallback", JSON.stringify(report));
+    console.error(JSON.stringify({
+      event: "viva_report_not_stored",
+      status: insert?.status || 0,
+      kind,
+      size: bodySize
+    }));
     json(res, 202, { ok: true, stored: false });
     return;
   }
