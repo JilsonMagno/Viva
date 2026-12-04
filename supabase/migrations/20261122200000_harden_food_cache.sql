@@ -1,5 +1,7 @@
 -- A escrita no cache global é uma operação de servidor. Usuários autenticados
 -- não podem executar as RPCs diretamente, nem sobrescrever alimentos para todos.
+-- As funções usam SECURITY INVOKER: o privilégio de escrita vem do service_role,
+-- não de um owner poderoso, reduzindo o risco de escalada.
 
 create or replace function public.viva_save_food(
   p_query text,
@@ -10,8 +12,8 @@ create or replace function public.viva_save_food(
 )
 returns void
 language plpgsql
-security definer
-set search_path = public
+security invoker
+set search_path = public, pg_temp
 as $$
 declare
   q text := lower(trim(coalesce(p_query, '')));
@@ -22,7 +24,7 @@ declare
   fat numeric;
   serving numeric;
 begin
-  if coalesce(auth.role(), '') <> 'service_role' then
+  if current_user <> 'service_role' then
     raise exception 'not_authorized' using errcode = '42501';
   end if;
 
@@ -82,11 +84,11 @@ $$;
 create or replace function public.viva_touch_food(p_query text)
 returns void
 language plpgsql
-security definer
-set search_path = public
+security invoker
+set search_path = public, pg_temp
 as $$
 begin
-  if coalesce(auth.role(), '') <> 'service_role' then
+  if current_user <> 'service_role' then
     raise exception 'not_authorized' using errcode = '42501';
   end if;
 

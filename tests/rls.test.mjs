@@ -368,6 +368,20 @@ await check("16. service_role grava, atualiza e conta o uso do cache", async () 
   assert(invalidUrl, "URL fora de http(s) deveria ser recusada");
 });
 
+await check("17. RPCs de cache usam SECURITY INVOKER e não ampliam privilégios", async () => {
+  await asPostgres();
+  const result = await db.query(`
+    select proname, prosecdef
+    from pg_proc
+    where pronamespace = 'public'::regnamespace
+      and proname in ('viva_save_food', 'viva_touch_food')
+  `);
+  equal(result.rows.length, 2, "as duas RPCs devem existir");
+  for (const row of result.rows) {
+    equal(row.prosecdef, false, `${row.proname} não deve ser SECURITY DEFINER`);
+  }
+});
+
 await asPostgres();
 await db.close();
 

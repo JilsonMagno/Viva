@@ -36,7 +36,7 @@ Seis abas, iguais às do app original e do protótipo:
 Os IDs internos antigos (`hoje`, `viva`, `diario`) foram mantidos para não quebrar links diretos; os rótulos visíveis são os seis acima.
 
 Testes:
-- `node tests/rls.test.mjs`: 16 verificações da migração e das regras de acesso, em Postgres real (PGlite), incluindo um usuário anônimo.
+- `node tests/rls.test.mjs`: 17 verificações da migração e das regras de acesso, em Postgres real (PGlite), incluindo um usuário anônimo.
 - `node tests/foods.test.mjs`: 8 verificações da base de alimentos (83 itens, fonte/referência, plausibilidade, consistência com a referência oficial e aliases sem colisão).
 - `node tests/ai-proxy.test.mjs`: 14 verificações do proxy `/api/ai`, incluindo chave do servidor, chave do usuário, visão OpenAI, Gemini nativo, modelos gratuitos de Groq/OpenRouter, contexto do usuário, pesquisa web, pergunta pessoal sem pesquisa, tarefa de interpretação de refeição sem pesquisa, recusa de foto no Groq, modelo de visão do OpenRouter e fallback quando o modelo volta vazio.
 - `node tests/research.test.mjs`: 18 verificações da limpeza da consulta, do filtro de pesquisa e da relevância das fontes.
@@ -138,7 +138,7 @@ Todo resultado encontrado é gravado na tabela `public.viva_foods`, para que o m
 - cada leitura incrementa `hits` e atualiza `last_used_at`;
 - se o cache estiver vencido e o Open Food Facts falhar, o app devolve o último valor válido em vez de perder o alimento.
 
-A tabela guarda apenas nome, macros, porção, fonte e URL pública. Não guarda dados de saúde, conta ou diário. Usuários autenticados só podem **ler**; a gravação passa pela função `viva_save_food`, executada apenas com a credencial de servidor, que valida o formato e os valores. A função `viva_touch_food` conta o uso e também exige a credencial de servidor. Sem `SUPABASE_SERVICE_ROLE_KEY`, a API não grava nem conta o cache, mas continua buscando no Open Food Facts.
+A tabela guarda apenas nome, macros, porção, fonte e URL pública. Não guarda dados de saúde, conta ou diário. Usuários autenticados só podem **ler**; a gravação passa pela função `viva_save_food`, executada apenas com a credencial de servidor, que valida o formato e os valores. As funções usam `SECURITY INVOKER`, então a escrita depende dos privilégios do `service_role`, não de um owner poderoso. A função `viva_touch_food` conta o uso e também exige a credencial de servidor. Sem `SUPABASE_SERVICE_ROLE_KEY`, a API não grava nem conta o cache, mas continua buscando no Open Food Facts.
 
 Para ativar em produção, aplique as migrações `supabase/migrations/20261122150000_food_cache.sql` e `supabase/migrations/20261122200000_harden_food_cache.sql` no SQL Editor do Supabase. Sem elas, a API continua funcionando: apenas segue consultando o Open Food Facts e ignora o cache.
 
