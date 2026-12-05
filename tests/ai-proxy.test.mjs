@@ -40,6 +40,18 @@ const consentRequests = [];
 const emptyVisionModels = new Set();
 let authMode = "ok";
 let consentMode = "enabled";
+const CONSENT_PROFILES = {
+  enabled: { aiEnabled: true, aiChoice: "on" },
+  "legacy-missing": { aiEnabled: true },
+  "legacy-auto": { aiEnabled: true, aiChoice: "auto" },
+  off: { aiEnabled: false, aiChoice: "off" },
+  "auto-off": { aiEnabled: false, aiChoice: "auto" },
+  inconsistent: { aiEnabled: true, aiChoice: "off" },
+  "false-on": { aiEnabled: false, aiChoice: "on" },
+  "string-enabled": { aiEnabled: "true", aiChoice: "on" },
+  "unknown-choice": { aiEnabled: true, aiChoice: "talvez" },
+  "null-choice": { aiEnabled: true, aiChoice: null }
+};
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (url, options = {}) => {
   const target = String(url);
@@ -54,9 +66,11 @@ globalThis.fetch = async (url, options = {}) => {
     if (consentMode === "unauthorized") return { ok: false, status: 401 };
     if (consentMode === "missing") return { ok: true, json: async () => [] };
     if (consentMode === "malformed") return { ok: true, json: async () => [{ data: { profile: "x" } }] };
-    if (consentMode === "off") return { ok: true, json: async () => [{ data: { profile: { aiEnabled: false, aiChoice: "off" } } }] };
-    if (consentMode === "inconsistent") return { ok: true, json: async () => [{ data: { profile: { aiEnabled: true, aiChoice: "off" } } }] };
-    return { ok: true, json: async () => [{ data: { profile: { aiEnabled: true, aiChoice: "on" } } }] };
+    if (consentMode === "missing-profile") return { ok: true, json: async () => [{ data: {} }] };
+    if (consentMode === "array-profile") return { ok: true, json: async () => [{ data: { profile: [] } }] };
+    if (consentMode === "null-data") return { ok: true, json: async () => [{ data: null }] };
+    const profile = CONSENT_PROFILES[consentMode] || CONSENT_PROFILES.enabled;
+    return { ok: true, json: async () => [{ data: { profile } }] };
   }
   calls.push({ url: target, options, body: options.body ? JSON.parse(options.body) : null });
   if (target.includes("pt.wikipedia.org/w/api.php")) {
@@ -164,6 +178,21 @@ await check("consentimento ativo é lido do próprio perfil e permite a chamada"
   assert(calls.length === 1, "deve chamar o provedor");
 });
 
+await check("perfis legados com consentimento explícito continuam autorizados", async () => {
+  for (const mode of ["legacy-missing", "legacy-auto"]) {
+    consentMode = mode;
+    calls.length = 0;
+    try {
+      const res = response();
+      await handler(request({ question: "oi", apiKey: "sk-user" }), res);
+      assert(res.statusCode === 200, `status ${res.statusCode} para ${mode}`);
+      assert(calls.length === 1, `deve chamar o provedor para ${mode}`);
+    } finally {
+      consentMode = "enabled";
+    }
+  }
+});
+
 await check("consentimento desativado bloqueia chamada direta sem enviar payload", async () => {
   consentMode = "off";
   calls.length = 0;
@@ -193,7 +222,18 @@ await check("sem consentimento registrado a chamada é bloqueada", async () => {
 });
 
 await check("consentimento malformado ou inconsistente é tratado como desligado", async () => {
-  for (const mode of ["malformed", "inconsistent"]) {
+  for (const mode of [
+    "malformed",
+    "missing-profile",
+    "array-profile",
+    "null-data",
+    "inconsistent",
+    "false-on",
+    "auto-off",
+    "string-enabled",
+    "unknown-choice",
+    "null-choice"
+  ]) {
     consentMode = mode;
     calls.length = 0;
     try {

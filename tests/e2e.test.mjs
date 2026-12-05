@@ -2035,6 +2035,32 @@ await check("23e. IA desligada não habilita análise por foto", async () => {
   await setConfig({ aiEndpoint: "", aiServer: null });
 });
 
+await check("23f. autorização é persistida antes da chamada imediata", async () => {
+  await resetAll();
+  const base = demoState();
+  await seed(demoState({ profile: { ...base.profile, aiEnabled: false, aiChoice: "off" } }));
+  await setConfig({
+    aiEndpoint: "/api/ai",
+    aiServer: { configured: true, provider: "openrouter", model: "free", vision: false },
+    aiRequireConsent: true
+  });
+  const page = await newPage();
+  await login(page, "A");
+  await waitMain(page);
+  await goView(page, "perfil");
+  await page.waitForFunction(() => document.getElementById("ai-server-status").textContent.includes("IA incluída"), { timeout: 5000 });
+  await page.click("#pf-ai");
+  await send(page, "pergunta imediatamente após ligar a IA");
+  await waitChat(page, "Resposta do servidor de teste.");
+  const state = await getState();
+  equal(state.lastAI?.question, "pergunta imediatamente após ligar a IA", "a chamada deveria chegar com o consentimento salvo");
+  const row = await rowFor(USER_A.id);
+  equal(row.data.profile.aiEnabled, true, "aiEnabled deveria estar persistido");
+  equal(row.data.profile.aiChoice, "on", "aiChoice deveria estar persistido");
+  await page.close();
+  await setConfig({ aiEndpoint: "", aiServer: null, aiRequireConsent: false });
+});
+
 await check("23. nenhuma exceção de página durante os testes", async () => {
   assert(pageErrors.length === 0, pageErrors.join(" | "));
 });
