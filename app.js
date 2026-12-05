@@ -18,7 +18,7 @@
   const LS_PKCE = "viva.pkce.v2";
   const LS_VIEW = "viva.view.v2";
   const VERSION = 2;
-  const APP_VERSION = "2.24.2";
+  const APP_VERSION = "2.24.3";
   const SAVE_DELAY = 700;
   const CHAT_MAX = 60;
 
@@ -647,9 +647,10 @@
       weightKg: parseNum($("#pf-weight").value),
       goal: $("#pf-goal").value
     };
-    if (AI_ENDPOINT && !AI_SERVER && !loadAIKey()) await loadAIServerConfig();
-    profile.aiEnabled = $("#pf-ai").checked && (!AI_ENDPOINT || !!AI_SERVER || !!loadAIKey());
-    profile.aiChoice = profile.aiEnabled ? "on" : "off";
+    const requestedAI = $("#pf-ai").checked;
+    if (AI_ENDPOINT && requestedAI && !AI_SERVER && !loadAIKey()) await loadAIServerConfig();
+    profile.aiEnabled = requestedAI;
+    profile.aiChoice = requestedAI ? "on" : "off";
     const errors = validateProfile(profile);
     markFields(errors, { age: "pf-age", height: "pf-height", weight: "pf-weight" });
     const errorBox = $("#profile-error");
@@ -1785,12 +1786,6 @@
         : null;
     } catch {
       return AI_SERVER;
-    }
-    if (AI_ENDPOINT && !AI_SERVER && !loadAIKey() && state?.profile?.aiEnabled) {
-      state.profile.aiEnabled = false;
-      state.profile.aiChoice = "off";
-      queueSave();
-      renderChat();
     }
     if (state) renderAISettings();
     return AI_SERVER;
@@ -3365,7 +3360,9 @@
         ? `IA incluída no app (${providerLabel})${AI_SERVER.vision ? " · aceita fotos" : " · sem fotos"}. Você não precisa colar chave.`
         : !AI_ENDPOINT
           ? "IA via função do Supabase. Nenhuma chave necessária."
-          : "A IA do app não está configurada. Você pode usar sua própria chave abaixo.";
+          : state?.profile?.aiEnabled
+            ? "A IA do app está temporariamente indisponível. Sua escolha foi mantida; as respostas locais continuam."
+            : "A IA do app não está configurada. Você pode usar sua própria chave abaixo.";
     }
     const switchNote = $("#ai-switch-note");
     if (switchNote) {
@@ -3375,12 +3372,14 @@
           ? (state?.profile?.aiEnabled
               ? "Usando a IA incluída no app. Nenhuma chave necessária."
               : "Disponível. Toque para ligar as perguntas abertas.")
-          : "Adicione uma chave para liberar perguntas abertas.";
+          : state?.profile?.aiEnabled
+            ? "Escolha mantida. A IA volta a funcionar quando o servidor estiver disponível."
+            : "Adicione uma chave para liberar perguntas abertas.";
     }
     const toggle = $("#pf-ai");
     if (toggle) {
       toggle.disabled = !available;
-      toggle.checked = available && !!state?.profile?.aiEnabled;
+      toggle.checked = !!state?.profile?.aiEnabled;
     }
     const providerSelect = $("#ai-provider");
     if (providerSelect) providerSelect.value = provider;
@@ -3430,17 +3429,20 @@
   }
 
   function clearAISettings() {
+    const wasEnabled = !!state?.profile?.aiEnabled;
     clearAIKey();
-    if (state?.profile) {
-      state.profile.aiEnabled = !!AI_SERVER;
-      state.profile.aiChoice = AI_SERVER ? "on" : "off";
+    if (state?.profile && wasEnabled && !AI_SERVER && AI_ENDPOINT) {
+      state.profile.aiEnabled = false;
+      state.profile.aiChoice = "off";
     }
     const toggle = $("#pf-ai");
     if (toggle) toggle.checked = !!state?.profile?.aiEnabled;
     if (state) queueSave();
     renderChat();
     renderAISettings();
-    toast(AI_SERVER ? "Chave própria removida. A IA do app continua disponível." : "Chave removida. IA desligada.");
+    toast(wasEnabled && AI_SERVER
+      ? "Chave própria removida. A IA do app continua disponível."
+      : wasEnabled ? "Chave removida. A IA fica desligada até você ligar de novo." : "Chave removida.");
   }
 
   function updatePhotoAvailability() {
@@ -3959,10 +3961,7 @@
     if (AI_ENDPOINT && on && !AI_SERVER && !loadAIKey()) await loadAIServerConfig();
     const config = activeAIConfig();
     if (on && AI_ENDPOINT && !config) {
-      $("#pf-ai").checked = false;
-      state.profile.aiEnabled = false;
-      queueSave();
-      renderChat();
+      $("#pf-ai").checked = !!state.profile.aiEnabled;
       renderAISettings();
       toast("Adicione sua chave ou use a IA incluída no app. Enquanto isso, as respostas locais continuam.");
       return;
