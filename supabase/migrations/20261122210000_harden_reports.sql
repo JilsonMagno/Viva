@@ -34,18 +34,15 @@ comment on table public.viva_reports is 'Relatórios de problemas enviados pelo 
 alter table public.viva_reports enable row level security;
 alter table public.viva_reports force row level security;
 
-revoke all on table public.viva_reports from anon;
-revoke all on table public.viva_reports from authenticated;
-grant insert on table public.viva_reports to authenticated;
+revoke all on table public.viva_reports from anon, authenticated;
 
--- O service_role só precisa ler e apagar para suporte e retenção.
+-- A escrita passa exclusivamente pela API, que valida o JWT e consome a cota
+-- antes de inserir. Usuários não podem chamar o PostgREST diretamente para
+-- contornar o rate limit.
 revoke all on table public.viva_reports from service_role;
-grant select, delete on table public.viva_reports to service_role;
+grant select, insert, delete on table public.viva_reports to service_role;
 
 drop policy if exists viva_reports_insert_own on public.viva_reports;
-create policy viva_reports_insert_own on public.viva_reports
-  for insert to authenticated
-  with check ((select auth.uid()) = user_id);
 
 -- Tabelas criadas por versões antigas podem não ter as constraints novas.
 do $$
