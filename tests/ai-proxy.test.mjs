@@ -418,6 +418,18 @@ await check("chave do servidor é usada quando o usuário não envia chave", asy
   assert(calls[0].options.headers.Authorization === "Bearer sk-server", "chave do servidor");
 });
 
+await check("limite por usuário responde 429 com Retry-After", async () => {
+  const { default: limitedHandler } = await import("../api/ai.mjs?ai-rate-test");
+  let last = null;
+  for (let index = 0; index < 31; index += 1) {
+    last = response();
+    await limitedHandler(request({ question: "oi", apiKey: "sk-user" }), last);
+  }
+  assert(last.statusCode === 429, `status ${last.statusCode}`);
+  assert(last.body.error === "rate_limited", "erro");
+  assert(last.headers["retry-after"] === "60", "Retry-After");
+});
+
 globalThis.fetch = originalFetch;
 console.log(`\n${results.length} verificações, ${failed} falha(s).\n`);
 process.exit(failed ? 1 : 0);
