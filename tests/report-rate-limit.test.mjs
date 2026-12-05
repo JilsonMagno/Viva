@@ -113,6 +113,28 @@ async function globalHits() {
   return result.rows[0]?.hits ?? 0;
 }
 
+async function pinWindow(bucket, hits) {
+  await db.exec("reset role");
+  await db.query(
+    "insert into public.viva_report_rate_limits (bucket, window_start, hits) values ($1, now() + interval '1 day', $2) on conflict (bucket) do update set window_start = now() + interval '1 day', hits = excluded.hits",
+    [bucket, hits]
+  );
+}
+
+async function pinGlobalWindow(hits) {
+  await pinWindow("global:minute", hits);
+}
+
+async function pinUserWindow(id, tenMinuteHits, dayHits) {
+  await pinWindow(`user:${id}:10m`, tenMinuteHits);
+  await pinWindow(`user:${id}:day`, dayHits);
+}
+
+async function pinIpWindow(hash, minuteHits, dayHits) {
+  await pinWindow(`ip:${hash}:minute`, minuteHits);
+  await pinWindow(`ip:${hash}:day`, dayHits);
+}
+
 await check("1. tabela existe, tem RLS forçado e não expõe conteúdo de relatório", async () => {
   const table = await db.query(`
     select relrowsecurity, relforcerowsecurity
@@ -166,6 +188,7 @@ await check("3. anon não executa a RPC", async () => {
 });
 
 await check("4. cota por usuário: 5 permitidos e o 6º bloqueado", async () => {
+    await pinUserWindow(A, 0, 0);
   await asService();
   for (let i = 1; i <= 5; i += 1) {
     const row = await consume(A);
@@ -177,12 +200,14 @@ await check("4. cota por usuário: 5 permitidos e o 6º bloqueado", async () => 
 });
 
 await check("5. cota de A não bloqueia B", async () => {
+    await pinUserWindow(B, 0, 0);
   await asService();
   const row = await consume(B);
   assert(row.allowed === true, "B deve ter cota independente");
 });
 
 await check("6. cota diária: 20 permitidos e o 21º bloqueado", async () => {
+    await pinUserWindow(A, 6, 6);
   for (let i = 7; i <= 20; i += 1) {
     await resetTenMinute(A);
     await asService();
@@ -196,6 +221,7 @@ await check("6. cota diária: 20 permitidos e o 21º bloqueado", async () => {
 });
 
 await check("7. cota global bloqueia novos usuários", async () => {
+    await pinGlobalWindow(100);
   await db.exec("reset role");
   await db.query(`
     insert into public.viva_report_rate_limits (bucket, window_start, hits)
@@ -224,6 +250,8 @@ await check("8. linhas antigas são removidas pela própria RPC", async () => {
 await resetGlobalMinute();
 
 await check("9. cota por IP: 10 permitidos, 11º bloqueado e virada de minuto libera", async () => {
+    await pinGlobalWindow(0);
+    await pinIpWindow(IP1, 0, 0);
   for (let i = 1; i <= 10; i += 1) {
     await resetUserWindows(D);
     await asService();
@@ -245,6 +273,8 @@ await check("9. cota por IP: 10 permitidos, 11º bloqueado e virada de minuto li
 });
 
 await check("10. cota diária por IP: 50 permitidos e o 51º bloqueado", async () => {
+    await pinGlobalWindow(0);
+    await pinIpWindow(IP2, 0, 0);
   for (let i = 1; i <= 50; i += 1) {
     await resetUserWindows(E);
     await resetIpMinute(IP2);
@@ -257,7 +287,7 @@ await check("10. cota diária por IP: 50 permitidos e o 51º bloqueado", async (
   await asService();
   const blocked = await consume(E, IP2);
   assert(blocked.allowed === false, "a 51ª chamada diária do mesmo IP deveria ser bloqueada");
-  assert(await globalHits() === 61, "chamadas bloqueadas por IP não podem consumir a cota global");
+  assert(await globalHits() === 50, "chamadas bloqueadas por IP não podem consumir a cota global");
 });
 
 await check("11. cota de um IP não bloqueia outro IP", async () => {
@@ -279,16 +309,20 @@ await check("12. hash de IP inválido é recusado", async () => {
 });
 
 await check("13. concorrência: 12 chamadas simultâneas não passam de 5 por usuário", async () => {
+    await pinGlobalWindow(0);
+    await pinUserWindow(F, 0, 0);
+    await pinIpWindow(IP4, 0, 0);
   await resetUserWindows(F);
   await asService();
   const rows = await Promise.all(Array.from({ length: 12 }, () => consume(F, IP4)));
   const allowed = rows.filter((row) => row.allowed === true).length;
   assert(allowed === 5, `permitidas ${allowed}`);
-  assert(await globalHits() === 67, "apenas as 5 chamadas permitidas devem consumir a cota global");
+  assert(await globalHits() === 5, "apenas as 5 chamadas permitidas devem consumir a cota global");
 });
 
 await check("14. mil chamadas bloqueadas por IP não consomem a cota global", async () => {
-  await resetGlobalMinute();
+    await pinGlobalWindow(0);
+    await pinIpWindow(IP5, 0, 0);
   let allowed = 0;
   for (let i = 0; i < 1000; i += 1) {
     await resetUserWindows(D);
@@ -323,6 +357,8 @@ await check("15. cota global é atômica, para em 100 e reinicia na virada", asy
 });
 
 await check("16. virada da janela de 10 minutos libera o usuário", async () => {
+    await pinGlobalWindow(0);
+    await pinUserWindow(G, 0, 0);
   for (let i = 0; i < 5; i += 1) {
     await asService();
     const row = await consume(G);
