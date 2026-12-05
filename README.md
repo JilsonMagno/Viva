@@ -37,6 +37,7 @@ Os IDs internos antigos (`hoje`, `viva`, `diario`) foram mantidos para não queb
 
 Testes:
 - `node tests/rls.test.mjs`: 20 verificações da migração e das regras de acesso, em Postgres real (PGlite), incluindo usuário anônimo, isolamento de relatórios, exclusão atômica e retenção.
+- `node tests/migrations.test.mjs`: verifica banco vazio, ordem, idempotência, dependências e tabela de relatórios preexistente em PGlite.
 - `node tests/foods.test.mjs`: 8 verificações da base de alimentos (83 itens, fonte/referência, plausibilidade, consistência com a referência oficial e aliases sem colisão).
 - `node tests/ai-proxy.test.mjs`: 14 verificações do proxy `/api/ai`, incluindo chave do servidor, chave do usuário, visão OpenAI, Gemini nativo, modelos gratuitos de Groq/OpenRouter, contexto do usuário, pesquisa web, pergunta pessoal sem pesquisa, tarefa de interpretação de refeição sem pesquisa, recusa de foto no Groq, modelo de visão do OpenRouter e fallback quando o modelo volta vazio.
 - `node tests/research.test.mjs`: 18 verificações da limpeza da consulta, do filtro de pesquisa e da relevância das fontes.
