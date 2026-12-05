@@ -169,6 +169,39 @@ export default async function handler(req, res) {
     return;
   }
 
+  // A cota é consumida antes de ler o corpo: payloads inválidos também contam.
+  const quotaRes = await fetch(`${SUPABASE_URL}/rest/v1/rpc/viva_consume_report_quota`, {
+    method: "POST",
+    headers: {
+      apikey: SUPABASE_KEY,
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json"
+    },
+    body: "{}"
+  }).catch(() => null);
+  if (!quotaRes || !quotaRes.ok) {
+    console.error(JSON.stringify({
+      event: "viva_report_rate_limit_unavailable",
+      status: quotaRes?.status || 0
+    }));
+    json(res, 503, { error: "rate_limit_unavailable" });
+    return;
+  }
+
+  const quotaData = await quotaRes.json().catch(() => null);
+  const quota = Array.isArray(quotaData) ? quotaData[0] : quotaData;
+  if (!quota || typeof quota.allowed !== "boolean") {
+    console.error(JSON.stringify({ event: "viva_report_rate_limit_invalid" }));
+    json(res, 503, { error: "rate_limit_unavailable" });
+    return;
+  }
+  if (!quota.allowed) {
+    const retryAfter = Math.max(1, Math.min(Number(quota.retry_after) || 60, 86400));
+    res.setHeader("Retry-After", String(retryAfter));
+    json(res, 429, { error: "rate_limited" });
+    return;
+  }
+
   const declaredSize = Number(req.headers?.["content-length"] || 0);
   if (Number.isFinite(declaredSize) && declaredSize > MAX_BODY) {
     json(res, 413, { error: "payload_too_large" });

@@ -1,0 +1,106 @@
+-- Rate limit durável do endpoint /api/report.
+-- Contadores ficam no Postgres, não na memória da função serverless.
+-- A tabela não é acessível por anon/authenticated; a RPC usa auth.uid() e
+-- aplica cotas por usuário e uma cota global.
+
+create table if not exists public.viva_report_rate_limits (
+  bucket text primary key,
+  window_start timestamptz not null,
+  hits integer not null default 0,
+  constraint viva_report_rate_limits_bucket_size check (char_length(bucket) between 1 and 120),
+  constraint viva_report_rate_limits_hits_nonnegative check (hits >= 0)
+);
+
+comment on table public.viva_report_rate_limits is 'Contadores do rate limit de relatórios. Sem conteúdo de saúde.';
+
+create index if not exists viva_report_rate_limits_window_idx
+  on public.viva_report_rate_limits (window_start);
+
+alter table public.viva_report_rate_limits enable row level security;
+alter table public.viva_report_rate_limits force row level security;
+
+revoke all on table public.viva_report_rate_limits from public, anon, authenticated, service_role;
+grant select, insert, update, delete on table public.viva_report_rate_limits to service_role;
+
+drop policy if exists viva_report_rate_limits_service on public.viva_report_rate_limits;
+create policy viva_report_rate_limits_service on public.viva_report_rate_limits
+  for all to service_role
+  using (true)
+  with check (true);
+
+create or replace function public.viva_consume_report_quota()
+returns table (allowed boolean, retry_after integer)
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  now_ts timestamptz;
+  minute_start timestamptz;
+  day_start timestamptz;
+  user_minute integer;
+  user_day integer;
+  global_minute integer;
+  wait_seconds integer := 60;
+begin
+  if uid is null then
+    raise exception 'not_authenticated' using errcode = '28000';
+  end if;
+
+  now_ts := clock_timestamp();
+  minute_start := date_trunc('minute', now_ts);
+  day_start := date_trunc('day', now_ts);
+
+  insert into public.viva_report_rate_limits as limits (bucket, window_start, hits)
+  values ('user:' || uid::text || ':minute', minute_start, 1)
+  on conflict (bucket) do update
+    set hits = case when limits.window_start < excluded.window_start then 1 else limits.hits + 1 end,
+        window_start = case when limits.window_start < excluded.window_start then excluded.window_start else limits.window_start end
+  returning limits.hits into user_minute;
+
+  insert into public.viva_report_rate_limits as limits (bucket, window_start, hits)
+  values ('user:' || uid::text || ':day', day_start, 1)
+  on conflict (bucket) do update
+    set hits = case when limits.window_start < excluded.window_start then 1 else limits.hits + 1 end,
+        window_start = case when limits.window_start < excluded.window_start then excluded.window_start else limits.window_start end
+  returning limits.hits into user_day;
+
+  insert into public.viva_report_rate_limits as limits (bucket, window_start, hits)
+  values ('global:minute', minute_start, 1)
+  on conflict (bucket) do update
+    set hits = case when limits.window_start < excluded.window_start then 1 else limits.hits + 1 end,
+        window_start = case when limits.window_start < excluded.window_start then excluded.window_start else limits.window_start end
+  returning limits.hits into global_minute;
+
+  if user_minute > 5 then
+    wait_seconds := greatest(
+      wait_seconds,
+      ceil(extract(epoch from (minute_start + interval '1 minute' - now_ts)))::integer
+    );
+  end if;
+  if user_day > 20 then
+    wait_seconds := greatest(
+      wait_seconds,
+      ceil(extract(epoch from (day_start + interval '1 day' - now_ts)))::integer
+    );
+  end if;
+  if global_minute > 100 then
+    wait_seconds := greatest(
+      wait_seconds,
+      ceil(extract(epoch from (minute_start + interval '1 minute' - now_ts)))::integer
+    );
+  end if;
+
+  delete from public.viva_report_rate_limits
+  where window_start < now_ts - interval '2 days';
+
+  allowed := user_minute <= 5 and user_day <= 20 and global_minute <= 100;
+  retry_after := least(greatest(wait_seconds, 1), 86400);
+  return next;
+end;
+$$;
+
+alter function public.viva_consume_report_quota() owner to service_role;
+revoke all on function public.viva_consume_report_quota() from public, anon, authenticated, service_role;
+grant execute on function public.viva_consume_report_quota() to authenticated;

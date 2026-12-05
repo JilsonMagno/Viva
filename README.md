@@ -38,14 +38,15 @@ Os IDs internos antigos (`hoje`, `viva`, `diario`) foram mantidos para não queb
 Testes:
 - `node tests/rls.test.mjs`: 22 verificações da migração e das regras de acesso, em Postgres real (PGlite), incluindo usuário anônimo, cache global somente por RPC de servidor, isolamento de relatórios, exclusão atômica e retenção.
 - `node tests/migrations.test.mjs`: verifica banco vazio, ordem, idempotência, dependências e tabela de relatórios preexistente em PGlite.
+- `node tests/report-rate-limit.test.mjs`: 8 verificações da tabela e da RPC de cota em Postgres real (PGlite): isolamento da tabela, negação para anon, 5/min por usuário, 20/dia, cota global e limpeza de linhas antigas.
 - `node tests/foods.test.mjs`: 8 verificações da base de alimentos (83 itens, fonte/referência, plausibilidade, consistência com a referência oficial e aliases sem colisão).
 - `node tests/ai-proxy.test.mjs`: 14 verificações do proxy `/api/ai`, incluindo chave do servidor, chave do usuário, visão OpenAI, Gemini nativo, modelos gratuitos de Groq/OpenRouter, contexto do usuário, pesquisa web, pergunta pessoal sem pesquisa, tarefa de interpretação de refeição sem pesquisa, recusa de foto no Groq, modelo de visão do OpenRouter e fallback quando o modelo volta vazio.
 - `node tests/research.test.mjs`: 18 verificações da limpeza da consulta, do filtro de pesquisa e da relevância das fontes.
-- `node tests/report.test.mjs`: 16 verificações do endpoint de relatórios, incluindo JWT, gravação do usuário, limites de corpo/mensagem, validação de tipos, sanitização recursiva de objetos e arrays, remoção de e-mail/CPF/telefone/tokens/chaves, URL sem query e fallback sem registrar o corpo no log.
+- `node tests/report.test.mjs`: 21 verificações do endpoint de relatórios, incluindo JWT, cota antes da gravação, 429 com `Retry-After`, falha fechada da cota, limites de corpo/mensagem, validação de tipos, sanitização recursiva de objetos e arrays, remoção de e-mail/CPF/telefone/tokens/chaves, URL sem query e fallback sem registrar o corpo no log.
 - `node tests/food-api.test.mjs`: 13 verificações da busca de alimentos fora da tabela no Open Food Facts, incluindo JWT, padronização, plural, cache persistente com credencial de servidor, valores por 100 g, ausência de dados e recusa de produtos preparados que não correspondem ao alimento pedido.
 - `tests/fixtures/meal-cases.json`: casos de regressão de refeições. Cada caso fixa a mensagem, os itens esperados, as gramas e as kcal totais; a suíte falha se qualquer um mudar.
 - `node tests/e2e.test.mjs`: 68 cenários no Chromium, com o Supabase simulado. Cobrem login PKCE, tela de entrada sem formulário de email, login visitante, refresh, onboarding, persistência, IA ligada/desligada, falha da IA, IA do servidor sem chave do usuário, chave própria (BYOK), foto do prato, quantidades, edição de quantidade e exclusão de alimento, edição de refeição de dia passado com troca de tipo e adição de alimento, padronização dos nomes, nomes fora da tabela, nome de alimento sozinho, regressão de refeições compostas, preparação que não vira alimento simples, pergunta que não vira refeição, IA interpretando quantidade antes da tabela, correção de refeição pelo histórico, correção com texto solto da IA que usa o parser local, correção sem alimento reconhecível que pede para repetir, resposta vazia da IA que cai no parser local, botão Reportar, fatias de queijo, peso da porção, treino com músculos/intensidade na tela principal, compras com orçamento, texto livre e pesquisa na web, dashboard/impressão, respostas locais, exportação, exclusão, exclusão de A preservando dados locais de B, falha de rede na exclusão, logout, logout de A preservando dados locais de B, revogação do consentimento de IA, isolamento entre contas, links diretos, as 6 abas, PWA, acessibilidade, falha de rede e layout em 390 px em todas as abas.
-- `npm test`: roda as oito suítes, incluindo migrations, RLS, APIs e E2E.
+- `npm test`: roda as nove suítes, incluindo migrations, rate limit, RLS, APIs e E2E.
 
 ## Desempenho medido (produção, 2026-11-22)
 
@@ -299,7 +300,9 @@ O endpoint `/api/report` limita o corpo a 64 KB, a mensagem a 8.000 caracteres e
 
 A interface mostra o relatório antes do envio. O payload padrão não inclui nome, e-mail, peso, altura, alimentos detalhados nem histórico da conversa: envia a pergunta, a resposta, a tela, a versão, totais do dia e rótulos/contagem de refeições.
 
-Para ativar em produção, aplique as migrações `supabase/migrations/20261122180000_reports.sql` e `supabase/migrations/20261122210000_harden_reports.sql`. A segunda cria a tabela se ela ainda não existir, aplica RLS, reforça grants, cria o índice de retenção e as funções de exclusão e retenção. A PR #4 não tem migration própria.
+O rate limit é aplicado no servidor antes de ler o corpo: **5 relatórios por 10 minutos e 20 por dia por usuário**, além de **100 relatórios por minuto no total**. Os contadores ficam em `public.viva_report_rate_limits` e são consumidos atomicamente pela RPC `public.viva_consume_report_quota()`. A tabela não tem acesso direto para `anon`/`authenticated`; a RPC usa `auth.uid()` e não aceita um usuário arbitrário. Ao exceder, a resposta é **429** com `Retry-After`. Se a RPC falhar, o endpoint responde **503** e não grava o relatório: falha fechada, sem bypass por indisponibilidade. Não há contador em memória local como mecanismo principal.
+
+Para ativar em produção, aplique as migrações `supabase/migrations/20261122180000_reports.sql`, `supabase/migrations/20261122210000_harden_reports.sql` e `supabase/migrations/20261122215000_report_rate_limit.sql`. A segunda cria a tabela se ela ainda não existir, aplica RLS, reforça grants, cria o índice de retenção e as funções de exclusão e retenção; a terceira cria o contador durável do rate limit. A PR #4 não tem migration própria.
 
 ## Exclusão e retenção
 
@@ -341,6 +344,7 @@ Valores de rótulos de produtos industrializados podem variar. A base serve para
 - A base tem 83 alimentos, com valores por 100 g da TACO 4ª ed. (NEPA/UNICAMP) e do USDA FoodData Central. As 3 preparações compostas usam estimativas e aparecem como tal. Rótulos de produtos industrializados podem variar. Confira a embalagem quando ela existir.
 - As metas são estimativas padrão (Mifflin-St Jeor com fator de atividade 1,5). Não substituem orientação de nutricionista ou médico.
 - A IA do servidor tem limite de 30 perguntas/min por usuário; a cota do provedor é do dono. A chave própria usa a cota do provedor do usuário.
+- O endpoint de relatórios tem cota durável de 5/10 min e 20/dia por usuário, além de 100/min global. O limite é aplicado no Postgres, não apenas na instância serverless.
 - A chave própria fica no `localStorage`; como qualquer credencial no navegador, ela pode ser lida por XSS ou por quem tiver acesso ao dispositivo. Use uma chave com limite de gasto e revogue se o dispositivo for compartilhado. A chave é removida no logout e ao apagar os dados.
 - A foto é comprimida no navegador antes do envio, mas ainda sai do dispositivo. Não envie fotos com pessoas identificáveis sem necessidade.
 
