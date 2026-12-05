@@ -36,11 +36,11 @@ Seis abas, iguais às do app original e do protótipo:
 Os IDs internos antigos (`hoje`, `viva`, `diario`) foram mantidos para não quebrar links diretos; os rótulos visíveis são os seis acima.
 
 Testes:
-- `node tests/rls.test.mjs`: 17 verificações da migração e das regras de acesso, em Postgres real (PGlite), incluindo um usuário anônimo.
+- `node tests/rls.test.mjs`: 22 verificações da migração e das regras de acesso, em Postgres real (PGlite), incluindo usuário anônimo, cache global somente por RPC de servidor, isolamento de relatórios, exclusão atômica e retenção.
 - `node tests/foods.test.mjs`: 8 verificações da base de alimentos (83 itens, fonte/referência, plausibilidade, consistência com a referência oficial e aliases sem colisão).
 - `node tests/ai-proxy.test.mjs`: 14 verificações do proxy `/api/ai`, incluindo chave do servidor, chave do usuário, visão OpenAI, Gemini nativo, modelos gratuitos de Groq/OpenRouter, contexto do usuário, pesquisa web, pergunta pessoal sem pesquisa, tarefa de interpretação de refeição sem pesquisa, recusa de foto no Groq, modelo de visão do OpenRouter e fallback quando o modelo volta vazio.
 - `node tests/research.test.mjs`: 18 verificações da limpeza da consulta, do filtro de pesquisa e da relevância das fontes.
-- `node tests/report.test.mjs`: 5 verificações do endpoint de relatórios, incluindo JWT, gravação do usuário, limite de contexto e fallback quando a tabela falha.
+- `node tests/report.test.mjs`: 16 verificações do endpoint de relatórios, incluindo JWT, gravação do usuário, limites de corpo/mensagem, validação de tipos, sanitização recursiva de objetos e arrays, remoção de e-mail/CPF/telefone/tokens/chaves, URL sem query e fallback sem registrar o corpo no log.
 - `node tests/food-api.test.mjs`: 12 verificações da busca de alimentos fora da tabela no Open Food Facts, incluindo JWT, padronização, plural, cache persistente com credencial de servidor, valores por 100 g, ausência de dados e recusa de produtos preparados que não correspondem ao alimento pedido.
 - `tests/fixtures/meal-cases.json`: casos de regressão de refeições. Cada caso fixa a mensagem, os itens esperados, as gramas e as kcal totais; a suíte falha se qualquer um mudar.
 - `node tests/e2e.test.mjs`: 64 cenários no Chromium, com o Supabase simulado. Cobrem login PKCE, tela de entrada sem formulário de email, login visitante, refresh, onboarding, persistência, IA ligada/desligada, falha da IA, IA do servidor sem chave do usuário, chave própria (BYOK), foto do prato, quantidades, edição de quantidade e exclusão de alimento, edição de refeição de dia passado com troca de tipo e adição de alimento, padronização dos nomes, nomes fora da tabela, nome de alimento sozinho, regressão de refeições compostas, preparação que não vira alimento simples, pergunta que não vira refeição, IA interpretando quantidade antes da tabela, correção de refeição pelo histórico, correção com texto solto da IA que usa o parser local, correção sem alimento reconhecível que pede para repetir, resposta vazia da IA que cai no parser local, botão Reportar, fatias de queijo, peso da porção, treino com músculos/intensidade na tela principal, compras com orçamento, texto livre e pesquisa na web, dashboard/impressão, respostas locais, exportação, exclusão, logout, isolamento entre contas, links diretos, as 6 abas, PWA, acessibilidade, falha de rede e layout em 390 px em todas as abas.
@@ -62,7 +62,7 @@ Criar contas e aceitar cobranças exige o seu login. Estes são os passos mínim
 2. **Supabase, visitante**: em *Authentication > Providers > Anonymous*, ligue **Anonymous sign-ins**. É isso que permite o botão **Entrar como visitante** funcionar sem email e sem senha. O app não usa cadastro por email.
 3. **Google (opcional)**: no Google Cloud, crie um *OAuth client* do tipo *Web application*. Em *Authorized redirect URIs*, use `https://SEU-PROJETO.supabase.co/auth/v1/callback`. Depois, em Supabase *Authentication > Providers > Google*, cole o Client ID e o Client Secret. Para exibir o botão, use `AUTH_GOOGLE: true` em `config.js`.
 4. **Supabase, URLs de retorno**: em *Authentication > URL Configuration*, defina a URL de produção como *Site URL* e adicione a mesma URL e a URL local em *Redirect URLs*. Isso vale para o retorno do login Google.
-5. **Backend**: aplique as migrações de `supabase/migrations/` no SQL Editor ou pela Supabase CLI para criar `viva_data` e `viva_foods` com RLS. A Edge Function `assistente` é legada; a IA de produção usa `/api/ai` no Vercel.
+5. **Backend**: aplique as migrações de `supabase/migrations/` no SQL Editor ou pela Supabase CLI para criar `viva_data`, `viva_foods` e `viva_reports` com RLS. A Edge Function `assistente` é legada; a IA de produção usa `/api/ai` no Vercel.
 6. **Site**: preencha `config.js` com a URL e a chave do passo 1. O projeto Vercel já está conectado ao repositório; `npx vercel --prod` publica a pasta `public`. Se trocar de projeto Supabase, defina também `SUPABASE_URL` e `SUPABASE_ANON_KEY` nas variáveis do Vercel; `api/ai.mjs` valida o JWT com elas. Para gravar o cache global de alimentos, defina `SUPABASE_SERVICE_ROLE_KEY` **somente** nas variáveis do servidor/Vercel; nunca em `config.js`. Sem essa variável, a busca continua funcionando, mas o cache não é gravado.
 7. **IA (opcional, uma vez, pelo dono)**: em *Vercel > Project > Settings > Environment Variables*, crie `AI_API_KEY` com uma chave de OpenAI, Groq, Gemini ou OpenRouter. Para começar sem custo, use uma chave gratuita de OpenRouter, Gemini ou Groq (veja a seção **IA gratuita**). Opcionalmente defina `AI_PROVIDER`, `AI_MODEL`, `AI_VISION_MODEL` e `AI_MEAL_MODEL`. Depois faça um novo deploy. O usuário pode usar essa IA só com login ou salvar a própria chave em Perfil. Sem `AI_API_KEY`, o cartão continua disponível para quem quiser usar a própria chave; sem nenhuma chave, o assistente local responde.
 
@@ -218,7 +218,7 @@ Na aba **Atividades**, o cartão **Compras com orçamento** monta uma cesta para
 
 - **Banco e login: Supabase.** Uma linha `jsonb` por conta. É simples e suficiente para duas pessoas. Separar em tabelas por tipo de registro fica para a Fase 3.
 - **IA: chave do dono no servidor por padrão; chave própria opcional.** O Vercel guarda `AI_API_KEY`; o navegador nunca recebe essa chave. O app chama `/api/ai`, que valida o JWT do Supabase, aplica limite de 30 perguntas/min por usuário e repassa a pergunta ao provedor. Quem preferir pode salvar a própria chave em Perfil; ela fica no `localStorage` daquele navegador e tem prioridade sobre a chave do servidor. Com a IA ligada, o provedor recebe a pergunta, o contexto de saúde descrito acima e, quando o usuário pede, a foto do prato. Com a pesquisa ligada, a pergunta também vai para Wikipedia/PubMed ou para o Tavily, se configurado. Sem a IA, os dados ficam só no Supabase. Nomes de alimentos fora da tabela são enviados ao Open Food Facts para consulta; os valores ficam no seu diário no Supabase.
-- **Dados de saúde (LGPD):** cada conta vê só os próprios dados. O app tem exportação e exclusão. O texto de consentimento deve passar por revisão jurídica antes de o app ser usado por mais pessoas.
+- **Dados de saúde (LGPD):** cada conta vê só os próprios dados. O app tem exportação e exclusão do diário, dos relatórios e dos dados locais. O texto de consentimento deve passar por revisão jurídica antes de o app ser usado por mais pessoas.
 - **Fora desta versão:** lembretes, compartilhamento entre contas e exclusão da conta de login (o app apaga os dados, mas o usuário de autenticação continua existindo no Supabase).
 
 ## IA: chave do dono ou chave própria
@@ -284,6 +284,26 @@ Dá para usar um modelo gratuito sem mudar o código: o app já aceita os três 
 
 Os limites gratuitos mudam com frequência. Confira a página de preços/limites do provedor antes de compartilhar o app com muitas pessoas.
 
+## Relatórios de problemas
+
+O endpoint `/api/report` limita o corpo a 64 KB, a mensagem a 8.000 caracteres e o contexto a 24 KB. Apenas os campos previstos do relatório são gravados; campos desconhecidos, como chaves de API, são descartados. Objetos e arrays são sanitizados recursivamente, com limite de profundidade e de itens. E-mails, CPF, telefones, tokens, chaves e URLs com query são removidos ou reduzidos. Se a gravação falhar, o log registra somente evento, status, tipo e tamanho, sem pergunta, resposta ou contexto.
+
+A interface mostra o relatório antes do envio. O payload padrão não inclui nome, e-mail, peso, altura, alimentos detalhados nem histórico da conversa: envia a pergunta, a resposta, a tela, a versão, totais do dia e rótulos/contagem de refeições.
+
+Para ativar em produção, aplique as migrações `supabase/migrations/20261122180000_reports.sql` e `supabase/migrations/20261122210000_harden_reports.sql`. A segunda cria a tabela se ela ainda não existir, aplica RLS e adiciona as funções de exclusão e retenção.
+
+## Exclusão e retenção
+
+**Apagar todos os dados** (em Perfil) chama a função `viva_delete_my_data`, que apaga em uma transação o diário (`viva_data`) e os relatórios (`viva_reports`) da conta. No navegador, a mesma ação remove todas as chaves de IA locais, os backups locais de importação e a aba salva. A conta de login continua existindo; para remover o usuário de autenticação, use o painel do Supabase.
+
+Os relatórios de problemas podem conter trechos de saúde. A retenção padrão é de **90 dias**. A função `viva_prune_reports(max_age interval)` só pode ser executada pelo `service_role` e recusa prazos menores que 1 dia. Para limpar manualmente no SQL Editor:
+
+```sql
+select public.viva_prune_reports();
+```
+
+Para automatizar, agende essa chamada com `pg_cron` no Supabase, se a extensão estiver disponível.
+
 ## Base de alimentos e fontes
 
 Os 83 alimentos ficam em `FOODS` (`app.js`) com valores por 100 g. As 3 preparações compostas ficam em `DISHES`. Cada item tem `src` e `ref`:
@@ -338,7 +358,7 @@ manifest.webmanifest             instalação no celular
 icon.svg, icon-192.png, icon-512.png
 sw.js                            cache da casca do app (nunca cacheia /sb/)
 supabase/config.toml             verify_jwt da função assistente legada
-supabase/migrations/             tabela viva_data com RLS
+supabase/migrations/             tabelas viva_data, viva_foods e viva_reports com RLS
 supabase/functions/assistente/   função legada de IA com chave do servidor
 scripts/deploy-backend.sh        publica migração, segredos e função
 tests/rls.test.mjs               RLS em Postgres real (PGlite)

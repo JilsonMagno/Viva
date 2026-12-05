@@ -563,7 +563,7 @@
         });
       } catch { /* sair localmente mesmo sem rede */ }
     }
-    if (user) clearAIKey();
+    clearLocalUserData();
     storeSession(null);
     state = null;
     user = null;
@@ -1754,6 +1754,23 @@
     localStorage.removeItem(aiStoreKey());
   }
 
+  function preImportBackupKey() {
+    return `viva.pre-import.backup:${user?.id || "local"}`;
+  }
+
+  function clearLocalUserData() {
+    try {
+      for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+        const key = localStorage.key(i);
+        if (!key) continue;
+        if (key === AI_STORE || key.startsWith(`${AI_STORE}:`) || key === "viva.pre-import.backup" || key.startsWith("viva.pre-import.backup:")) {
+          localStorage.removeItem(key);
+        }
+      }
+      localStorage.removeItem(LS_VIEW);
+    } catch { /* armazenamento indisponível */ }
+  }
+
   function activeAIConfig() {
     const own = loadAIKey();
     if (own) {
@@ -2487,33 +2504,20 @@
       screen: currentView,
       question: question?.text || "",
       answer: answer?.text || "",
-      conversation: messages.slice(Math.max(0, index - 5), index + 1).map((message) => ({
-        role: message.role,
-        text: message.text,
-        at: message.at
-      })),
       profile: state.profile ? {
         age: state.profile.age,
-        heightCm: state.profile.heightCm,
-        weightKg: state.profile.weightKg,
         goal: state.profile.goal,
         aiEnabled: !!state.profile.aiEnabled
       } : null,
-      targets: state.targets,
       today: {
         totals: dayTotals(),
         meals: (day.meals || []).map((meal) => ({
           label: meal.label,
-          items: (meal.items || []).map((item) => ({
-            name: item.name,
-            grams: item.grams,
-            kcal: item.kcal,
-            source: item.source
-          }))
+          itemCount: (meal.items || []).length
         }))
       },
       userAgent: navigator.userAgent,
-      url: location.href
+      url: `${location.origin}${location.pathname}`
     };
   }
 
@@ -3870,7 +3874,7 @@
     try {
       const backup = { app: "Viva", version: VERSION, exportedAt: nowIso(), account: { email: user?.email || "" }, data: previous };
       downloadJSON(backup, `viva-antes-importacao-${ymd()}.json`);
-      try { localStorage.setItem("viva.pre-import.backup", JSON.stringify(backup)); } catch { /* backup local opcional */ }
+      try { localStorage.setItem(preImportBackupKey(), JSON.stringify(backup)); } catch { /* backup local opcional */ }
     } catch { /* o backup em arquivo pode ser bloqueado pelo navegador */ }
     state = pendingImport;
     selectedDayKey = ymd();
@@ -3903,7 +3907,7 @@
       deleteArmed = Date.now() + 5000;
       button.dataset.armed = "true";
       button.textContent = "Toque de novo para apagar tudo";
-      $("#delete-hint").textContent = "Você tem 5 segundos para confirmar. Isso apaga o diário desta conta.";
+      $("#delete-hint").textContent = "Você tem 5 segundos para confirmar. Isso apaga o diário, os relatórios e a chave de IA desta conta.";
       setTimeout(() => { if (deleteArmed && Date.now() >= deleteArmed) disarmDelete(); }, 5100);
       return;
     }
@@ -3916,15 +3920,19 @@
     button.disabled = true;
     button.textContent = "Apagando…";
     try {
-      const res = await apiFetch(`/rest/v1/viva_data?user_id=eq.${user.id}`, { method: "DELETE" });
-      if (!res.ok && res.status !== 404) throw new ApiError("delete", res.status);
-      clearAIKey();
+      const res = await apiFetch("/rest/v1/rpc/viva_delete_my_data", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}"
+      });
+      if (!res.ok) throw new ApiError("delete", res.status);
+      clearLocalUserData();
       state = emptyState();
       const form = $("#profile-form");
       if (form) form.reset();
       prepareOnboarding();
       show("screen-onboarding");
-      toast("Dados apagados.");
+      toast("Dados e relatórios apagados.");
     } catch {
       toast("Não consegui apagar agora. Tente de novo.");
     } finally {
