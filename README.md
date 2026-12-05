@@ -45,7 +45,7 @@ Testes:
 - `node tests/report.test.mjs`: 24 verificações do endpoint de relatórios, incluindo JWT, cota antes da gravação, 429 com `Retry-After`, falha fechada da cota, limites de corpo/mensagem, validação de tipos, sanitização recursiva de objetos e arrays, remoção de e-mail/CPF/telefone/tokens/chaves, URL sem query e fallback sem registrar o corpo no log.
 - `node tests/food-api.test.mjs`: 11 verificações da busca de alimentos fora da tabela no Open Food Facts, incluindo JWT, padronização, plural, cache persistente, valores por 100 g, ausência de dados e recusa de produtos preparados que não correspondem ao alimento pedido.
 - `tests/fixtures/meal-cases.json`: casos de regressão de refeições. Cada caso fixa a mensagem, os itens esperados, as gramas e as kcal totais; a suíte falha se qualquer um mudar.
-- `node tests/e2e.test.mjs`: 63 cenários no Chromium, com o Supabase simulado. Cobrem login PKCE, tela de entrada sem formulário de email, login visitante, refresh, onboarding, persistência, IA ligada/desligada, falha da IA, IA do servidor sem chave do usuário, chave própria (BYOK), foto do prato, quantidades, edição de quantidade e exclusão de alimento, edição de refeição de dia passado com troca de tipo e adição de alimento, padronização dos nomes, nomes fora da tabela, nome de alimento sozinho, regressão de refeições compostas, preparação que não vira alimento simples, pergunta que não vira refeição, IA interpretando quantidade antes da tabela, correção de refeição pelo histórico, correção com texto solto da IA que usa o parser local, correção sem alimento reconhecível que pede para repetir, resposta vazia da IA que cai no parser local, botão Reportar, fatias de queijo, peso da porção, treino com músculos/intensidade na tela principal, compras com orçamento, texto livre e pesquisa na web, dashboard/impressão, respostas locais, exportação, exclusão, logout, isolamento entre contas, links diretos, as 6 abas, PWA, acessibilidade, falha de rede e layout em 390 px em todas as abas.
+- `node tests/e2e.test.mjs`: 66 cenários no Chromium, com o Supabase simulado. Cobrem login PKCE, tela de entrada sem formulário de email, login visitante, refresh, onboarding, persistência, IA ligada/desligada, falha da IA, IA do servidor sem chave do usuário, chave própria (BYOK), foto do prato, quantidades, edição de quantidade e exclusão de alimento, edição de refeição de dia passado com troca de tipo e adição de alimento, padronização dos nomes, nomes fora da tabela, nome de alimento sozinho, regressão de refeições compostas, preparação que não vira alimento simples, pergunta que não vira refeição, IA interpretando quantidade antes da tabela, correção de refeição pelo histórico, correção com texto solto da IA que usa o parser local, correção sem alimento reconhecível que pede para repetir, resposta vazia da IA que cai no parser local, botão Reportar, fatias de queijo, peso da porção, treino com músculos/intensidade na tela principal, compras com orçamento, texto livre e pesquisa na web, dashboard/impressão, respostas locais, exportação, exclusão, exclusão de A preservando dados locais de B, falha de rede na exclusão, logout, logout de A preservando dados locais de B, isolamento entre contas, links diretos, as 6 abas, PWA, acessibilidade, falha de rede e layout em 390 px em todas as abas.
 - `npm test`: roda as nove suítes, incluindo migrations, rate limit, RLS, APIs e E2E.
 
 ## Desempenho medido (produção, 2026-11-22)
@@ -216,20 +216,6 @@ Na aba **Atividades**, o cartão **Compras com orçamento** monta uma cesta para
 - Também funciona pelo assistente: “tenho apenas R$ 150, o que poderia comprar para chegar o mais perto da meta?”.
 - Não requer migração nova.
 
-## Exclusão e retenção
-
-**Apagar todos os dados** (em Perfil) chama a função `viva_delete_my_data`, que apaga em uma transação o diário (`viva_data`) e os relatórios (`viva_reports`) da conta. No navegador, a mesma ação remove a chave de IA, o backup local da última importação e a aba salva. A conta de login continua existindo; para remover o usuário de autenticação, use o painel do Supabase.
-
-Os relatórios de problemas podem conter trechos de saúde. A retenção padrão é de **90 dias**. A função `viva_prune_reports(max_age interval)` só pode ser executada pelo `service_role` e recusa prazos menores que 1 dia. Para limpar manualmente no SQL Editor:
-
-```sql
-select public.viva_prune_reports();
-```
-
-Para automatizar, agende essa chamada com `pg_cron` no Supabase, se a extensão estiver disponível.
-
-Para ativar a exclusão completa e a retenção, aplique a migração `supabase/migrations/20261122220000_data_deletion_retention.sql` **antes** de publicar esta versão. Sem ela, o botão **Apagar todos os dados** falha e não apaga nada.
-
 ## Decisões
 
 - **Banco e login: Supabase.** Uma linha `jsonb` por conta. É simples e suficiente para duas pessoas. Separar em tabelas por tipo de registro fica para a Fase 3.
@@ -329,7 +315,9 @@ Para ativar em produção, aplique as migrações `supabase/migrations/202611221
 
 ## Exclusão e retenção
 
-**Apagar todos os dados** (em Perfil) chama a função `viva_delete_my_data`, que apaga em uma transação o diário (`viva_data`) e os relatórios (`viva_reports`) da conta. No navegador, a mesma ação remove todas as chaves de IA locais, os backups locais de importação e a aba salva. A conta de login continua existindo; para remover o usuário de autenticação, use o painel do Supabase.
+**Apagar todos os dados** (em Perfil) chama a função `viva_delete_my_data`, que apaga em uma transação o diário (`viva_data`) e os relatórios (`viva_reports`) da conta. No navegador, a mesma ação remove a chave de IA e o backup da última importação **somente da conta confirmada**; chaves de outras contas no mesmo navegador são preservadas. Chaves antigas sem dono só são removidas quando não existe outra conta com dados locais no navegador. A conta de login continua existindo; para remover o usuário de autenticação, use o painel do Supabase.
+
+A exclusão no banco é atômica: se a RPC falhar ou a rede cair, o app não limpa os dados locais nem mostra sucesso. O usuário continua na tela e pode tentar de novo.
 
 Os relatórios de problemas podem conter trechos de saúde. A retenção padrão é de **90 dias**. A função `viva_prune_reports(max_age interval)` só pode ser executada pelo `service_role` e recusa prazos menores que 1 dia. Para limpar manualmente no SQL Editor:
 
@@ -337,7 +325,9 @@ Os relatórios de problemas podem conter trechos de saúde. A retenção padrão
 select public.viva_prune_reports();
 ```
 
-Para automatizar, agende essa chamada com `pg_cron` no Supabase, se a extensão estiver disponível.
+A retenção **não está automatizada** neste repositório. Para automatizar, avalie `pg_cron`/Supabase Cron no ambiente autorizado e agende a chamada apenas depois de confirmar a extensão e as permissões. Veja `docs/retention-scheduling.md`.
+
+A exclusão e a retenção são criadas pela migration `20261122210000_harden_reports.sql` (PR #2). A PR #4 não cria migration própria; ela depende da PR #2 e altera apenas o fluxo local do navegador.
 
 ## Base de alimentos e fontes
 
