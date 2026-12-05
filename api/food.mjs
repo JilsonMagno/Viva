@@ -8,6 +8,7 @@ const CACHE_TTL = 10 * 60_000;
 const FOOD_CACHE_TTL = 180 * 24 * 60 * 60_000;
 const RATE_LIMIT = 20;
 const RATE_WINDOW = 60_000;
+const USER_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CACHE = new Map();
 const RATE = new Map();
 
@@ -82,6 +83,9 @@ function rateLimited(userId) {
     return false;
   }
   entry.count += 1;
+  if (RATE.size > 500) {
+    for (const [key, value] of RATE) if (now - value.start > RATE_WINDOW) RATE.delete(key);
+  }
   return entry.count > RATE_LIMIT;
 }
 
@@ -264,18 +268,23 @@ export default async function handler(req, res) {
   const auth = req.headers.authorization || "";
   if (!auth.startsWith("Bearer ")) return json(res, 401, { error: "unauthorized" });
 
-  let userId = "anon";
+  let user = null;
   try {
     const userRes = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
       headers: { apikey: SUPABASE_KEY, Authorization: auth }
     });
     if (!userRes.ok) return json(res, 401, { error: "unauthorized" });
-    const user = await userRes.json().catch(() => null);
-    userId = user?.id || "anon";
+    user = await userRes.json().catch(() => null);
   } catch {
     return json(res, 503, { error: "supabase_unavailable" });
   }
-  if (rateLimited(userId)) return json(res, 429, { error: "rate_limited" });
+  if (!USER_ID_RE.test(String(user?.id || ""))) {
+    return json(res, 401, { error: "unauthorized" });
+  }
+  if (rateLimited(user.id)) {
+    res.setHeader("Retry-After", "60");
+    return json(res, 429, { error: "rate_limited" });
+  }
 
   let body = req.body;
   if (typeof body === "string") {
