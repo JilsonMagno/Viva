@@ -160,6 +160,22 @@ await check("IPv4 e IPv6 válidos são normalizados e hasheados", async () => {
   }
 });
 
+await check("hash de IP usa a service role como fallback", async () => {
+  delete process.env.REPORT_IP_HASH_SECRET;
+  try {
+    const { default: fallbackHandler } = await import("../api/report.mjs?report-ip-fallback");
+    const expected = createHmac("sha256", "service-test").update("203.0.113.10").digest("hex");
+    quotaCalls = 0;
+    quotaBody = "";
+    const res = response();
+    await fallbackHandler(request({ question: "teste", context: {} }), res);
+    assert(res.statusCode === 200, `status ${res.statusCode}`);
+    assert(quotaBody.includes(expected), "deve usar a service role como segredo");
+  } finally {
+    process.env.REPORT_IP_HASH_SECRET = "ip-secret";
+  }
+});
+
 await check("formatos malformados de IP são rejeitados", async () => {
   for (const header of ["203.0.113.10:443", "999.999.999.999", "::gg", "2001:db8::1/64"]) {
     quotaCalls = 0;
