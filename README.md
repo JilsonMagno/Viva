@@ -364,6 +364,9 @@ Valores de rótulos de produtos industrializados podem variar. A base serve para
 - O endpoint de relatórios tem cota durável de 5/10 min e 20/dia por usuário, 10/min e 50/dia por IP e 100/min global. O limite é aplicado no Postgres, não apenas na instância serverless; a RPC de cota é service_role-only.
 - A chave própria fica no `localStorage`; como qualquer credencial no navegador, ela pode ser lida por XSS ou por quem tiver acesso ao dispositivo. Use uma chave com limite de gasto e revogue se o dispositivo for compartilhado. A chave é removida no logout e ao apagar os dados.
 - A foto é comprimida no navegador antes do envio, mas ainda sai do dispositivo. Não envie fotos com pessoas identificáveis sem necessidade.
+- O consentimento de IA é aplicado no app; `/api/ai` valida o JWT, mas não consulta `aiEnabled`. Uma chamada direta à API com um JWT válido é possível e deve ser tratada como ação do próprio usuário.
+- `/api/ai` e `/api/food` usam limite em memória por instância, que não é durável como o limite de relatórios. O cache `viva_foods` é global e legível por qualquer conta autenticada; ele não guarda `user_id`, mas consultas raras podem ser sensíveis.
+- A sessão do Supabase e a chave BYOK ficam no `localStorage`; o CSP usa `'unsafe-inline'` para scripts porque o build injeta o app no HTML.
 
 ## Rodar localmente
 
