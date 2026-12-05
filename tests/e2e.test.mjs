@@ -282,6 +282,10 @@ await check("2. sessão expirada é renovada com refresh token", async () => {
 
 await check("3. onboarding calcula as metas e salva na conta", async () => {
   await resetAll();
+  await setConfig({
+    aiEndpoint: "/api/ai",
+    aiServer: { configured: true, provider: "openrouter", model: "free", vision: false }
+  });
   const page = await newPage();
   await login(page, "B");
   await waitOnboarding(page);
@@ -295,6 +299,8 @@ await check("3. onboarding calcula as metas e salva na conta", async () => {
   const row = await rowFor(USER_B.id);
   assert(row, "a linha de Bruno não foi criada");
   equal(row.data.profile.name, "Bruno", "nome do perfil");
+  equal(row.data.profile.aiEnabled, false, "novo usuário deve começar com a IA desligada");
+  equal(row.data.profile.aiChoice, "off", "novo usuário deve começar sem escolha de IA");
   equal(row.data.targets.kcal, 2150, "kcal alvo");
   equal(row.data.targets.protein, 128, "proteína alvo");
   equal(row.data.targets.carbs, 263, "carboidrato alvo");
@@ -302,6 +308,7 @@ await check("3. onboarding calcula as metas e salva na conta", async () => {
   equal(row.data.targets.waterMl, 2800, "água alvo");
   assert((await textOf(page, "#greet-title")).includes("Bruno"), "saudação deveria citar Bruno");
   await page.close();
+  await setConfig({ aiEndpoint: "", aiServer: null });
 });
 
 await check("4. refeição por texto é somada e persiste após recarregar", async () => {
@@ -1899,10 +1906,10 @@ await check("22. dashboard reúne perfil, metas, hoje, histórico e impressão",
   await page.close();
 });
 
-await check("23b. perfil antigo ganha a IA incluída automaticamente", async () => {
+await check("23b. perfil com IA desligada não liga sozinho e exige opt-in", async () => {
   await resetAll();
   const base = demoState();
-  await seed(demoState({ profile: { ...base.profile, aiEnabled: false } }));
+  await seed(demoState({ profile: { ...base.profile, aiEnabled: false, aiChoice: "auto" } }));
   await setConfig({
     aiEndpoint: "/api/ai",
     aiServer: { configured: true, provider: "openrouter", model: "free", vision: false }
@@ -1910,18 +1917,148 @@ await check("23b. perfil antigo ganha a IA incluída automaticamente", async () 
   const page = await newPage();
   await login(page, "A");
   await waitMain(page);
-  await page.waitForFunction(() => document.getElementById("pf-ai").checked, { timeout: 5000 });
-  const row = await waitFor(async () => {
+  await goView(page, "perfil");
+  await page.waitForFunction(() => document.getElementById("ai-server-status").textContent.includes("IA incluída"), { timeout: 5000 });
+  assert(!(await page.$eval("#pf-ai", (element) => element.checked)), "IA deve continuar desligada");
+  const row = await rowFor(USER_A.id);
+  equal(row.data.profile.aiEnabled, false, "perfil antigo desligado deve continuar desligado");
+  equal(row.data.profile.aiChoice, "auto", "escolha legada deve ser preservada");
+  await send(page, "testando se você está ok");
+  await waitChat(page, "A IA está disponível, mas está desligada");
+  equal((await getState()).aiCalls, 0, "não deveria chamar a IA sem opt-in");
+  await goView(page, "perfil");
+  await page.click("#pf-ai");
+  await waitFor(async () => {
     const current = await rowFor(USER_A.id);
     return current?.data.profile.aiEnabled ? current : null;
   });
-  equal(row.data.profile.aiEnabled, true, "IA incluída deveria ser ligada para perfil antigo");
-  equal(row.data.profile.aiChoice, "on", "escolha deveria ficar registrada");
   await send(page, "testando se você está ok");
   await waitChat(page, "Resposta do servidor de teste.");
-  equal((await getState()).lastAI?.question, "testando se você está ok", "mensagem livre deveria usar a IA");
+  equal((await getState()).lastAI?.question, "testando se você está ok", "mensagem livre deveria usar a IA depois do opt-in");
   await page.close();
   await setConfig({ aiEndpoint: "", aiServer: null });
+});
+
+await check("23c. preferência ligada sobrevive a servidor indisponível e logout", async () => {
+  await resetAll();
+  const base = demoState();
+  await seed({ ...base, profile: { ...base.profile, aiEnabled: true, aiChoice: "on" } });
+  await setConfig({ aiEndpoint: "/api/ai", aiServer: null });
+  const page = await newPage();
+  await login(page, "A");
+  await waitMain(page);
+  await goView(page, "perfil");
+  await page.waitForFunction(
+    () => document.getElementById("ai-server-status").textContent.includes("temporariamente indisponível"),
+    { timeout: 5000 }
+  );
+  assert(await page.$eval("#pf-ai", (element) => element.checked), "preferência deve continuar ligada");
+  assert(await page.$eval("#pf-ai", (element) => element.disabled), "switch deve ficar bloqueado sem provedor");
+  let row = await rowFor(USER_A.id);
+  equal(row.data.profile.aiEnabled, true, "preferência ligada deve ser preservada");
+  equal(row.data.profile.aiChoice, "on", "escolha ligada deve ser preservada");
+  await goView(page, "viva");
+  await send(page, "testando se você está ok");
+  await waitChat(page, "não foi configurada");
+  equal((await getState()).aiCalls, 0, "não deveria chamar provedor indisponível");
+  await goView(page, "perfil");
+  await page.click("#btn-logout");
+  await page.waitForFunction(() => !document.getElementById("screen-login").hidden, { timeout: 5000 });
+  await login(page, "A");
+  await waitMain(page);
+  await goView(page, "perfil");
+  await page.waitForFunction(
+    () => document.getElementById("ai-server-status").textContent.includes("temporariamente indisponível"),
+    { timeout: 5000 }
+  );
+  assert(await page.$eval("#pf-ai", (element) => element.checked), "preferência deve sobreviver ao logout");
+  row = await rowFor(USER_A.id);
+  equal(row.data.profile.aiEnabled, true, "logout não deve desligar a preferência");
+  equal(row.data.profile.aiChoice, "on", "logout não deve apagar a escolha");
+  await page.close();
+  await setConfig({ aiEndpoint: "", aiServer: null });
+});
+
+await check("23d. revogar o consentimento desliga a IA e impede novas chamadas", async () => {
+  await resetAll();
+  const base = demoState();
+  await seed({ ...base, profile: { ...base.profile, aiEnabled: true, aiChoice: "on" } });
+  await setConfig({
+    aiEndpoint: "/api/ai",
+    aiServer: { configured: true, provider: "openai", model: "gpt-4o-mini", vision: false }
+  });
+  const page = await newPage();
+  await login(page, "A");
+  await waitMain(page);
+  await goView(page, "perfil");
+  await page.waitForFunction(() => document.getElementById("ai-server-status").textContent.includes("IA incluída"), { timeout: 5000 });
+  await goView(page, "viva");
+  await send(page, "qual a melhor fruta?");
+  await waitChat(page, "Resposta do servidor de teste.");
+  equal((await getState()).lastAI?.question, "qual a melhor fruta?", "primeira chamada deveria usar a IA consentida");
+  await goView(page, "perfil");
+  await page.click("#pf-ai");
+  const row = await waitFor(async () => {
+    const current = await rowFor(USER_A.id);
+    return current?.data.profile.aiEnabled === false ? current : null;
+  });
+  equal(row.data.profile.aiChoice, "off", "revogação deveria registrar off");
+  await goView(page, "viva");
+  await send(page, "o que é uma dieta equilibrada?");
+  await waitChat(page, "A IA está disponível, mas está desligada");
+  equal((await getState()).lastAI?.question, "qual a melhor fruta?", "não deveria chamar a IA depois da revogação");
+  await page.reload({ waitUntil: "networkidle0" });
+  await waitMain(page);
+  await goView(page, "perfil");
+  assert(!(await page.$eval("#pf-ai", (element) => element.checked)), "revogação deveria persistir após recarregar");
+  await page.close();
+  await setConfig({ aiEndpoint: "", aiServer: null });
+});
+
+await check("23e. IA desligada não habilita análise por foto", async () => {
+  await resetAll();
+  const base = demoState();
+  await seed({ ...base, profile: { ...base.profile, aiEnabled: false, aiChoice: "off" } });
+  await setConfig({
+    aiEndpoint: "/api/ai",
+    aiServer: { configured: true, provider: "openai", model: "gpt-4o-mini", vision: true }
+  });
+  const page = await newPage();
+  await login(page, "A");
+  await waitMain(page);
+  await goView(page, "alimentacao");
+  await page.waitForFunction(() => document.getElementById("photo-status").textContent.includes("IA desligada"), { timeout: 5000 });
+  assert(await page.$eval("#photo-analyze", (element) => element.disabled), "análise por foto deve ficar desabilitada sem consentimento");
+  assert((await textOf(page, "#photo-note")).includes("Ligue a IA"), "nota deve orientar a ligar a IA");
+  equal((await getState()).aiCalls, 0, "não deveria chamar a IA sem consentimento");
+  await page.close();
+  await setConfig({ aiEndpoint: "", aiServer: null });
+});
+
+await check("23f. autorização é persistida antes da chamada imediata", async () => {
+  await resetAll();
+  const base = demoState();
+  await seed(demoState({ profile: { ...base.profile, aiEnabled: false, aiChoice: "off" } }));
+  await setConfig({
+    aiEndpoint: "/api/ai",
+    aiServer: { configured: true, provider: "openrouter", model: "free", vision: false },
+    aiRequireConsent: true
+  });
+  const page = await newPage();
+  await login(page, "A");
+  await waitMain(page);
+  await goView(page, "perfil");
+  await page.waitForFunction(() => document.getElementById("ai-server-status").textContent.includes("IA incluída"), { timeout: 5000 });
+  await page.click("#pf-ai");
+  await send(page, "pergunta imediatamente após ligar a IA");
+  await waitChat(page, "Resposta do servidor de teste.");
+  const state = await getState();
+  equal(state.lastAI?.question, "pergunta imediatamente após ligar a IA", "a chamada deveria chegar com o consentimento salvo");
+  const row = await rowFor(USER_A.id);
+  equal(row.data.profile.aiEnabled, true, "aiEnabled deveria estar persistido");
+  equal(row.data.profile.aiChoice, "on", "aiChoice deveria estar persistido");
+  await page.close();
+  await setConfig({ aiEndpoint: "", aiServer: null, aiRequireConsent: false });
 });
 
 await check("23. nenhuma exceção de página durante os testes", async () => {
