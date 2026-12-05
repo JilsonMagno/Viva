@@ -21,7 +21,7 @@ Heads finais das branches de trabalho:
 |---|---|
 | `hardening/01-food-cache-permissions` | `e547438` |
 | `hardening/02-report-privacy` | `42ea49b` |
-| `hardening/03-ai-consent` | `1b4113f` |
+| `hardening/03-ai-consent` | `05ebd06` |
 | `hardening/04-data-deletion` | `f74bbdc` |
 | `review/combined` | commit final desta rodada |
 
@@ -37,6 +37,7 @@ Nenhum merge foi feito na `main`, nenhum deploy foi executado e nenhuma migraç�
 6. **Cobertura insuficiente de IP/HMAC.** Faltavam testes explícitos para IPv4, IPv6, formatos malformados, fallback do segredo, preview e execução fora da Vercel.
 7. **Documentação desatualizada.** O README ainda dizia que o servidor não consultava `aiEnabled`; as contagens de testes e o tamanho do build também estavam defasados.
 8. **Corrida entre salvar o consentimento e chamar a IA.** Ao ligar a IA e perguntar imediatamente, o `queueSave` podia ainda não ter persistido o perfil; o servidor poderia negar uma chamada legítima.
+9. **Estado de consentimento permissivo demais.** A condição `aiEnabled === true && aiChoice !== "off"` aceitava `aiChoice` desconhecido ou nulo quando `aiEnabled` era `true`. Um perfil malformado podia ser tratado como autorização. Corrigido na revisão final.
 
 O cache global `viva_foods` foi auditado e **não** foi alterado. Ele guarda apenas nome normalizado e dados nutricionais públicos, sem `user_id`, diário ou horário de consumo. A justificativa está no README.
 
@@ -121,7 +122,7 @@ O cache não contém conta, diário ou horário de consumo. Individualizá-lo re
 
 ## 6. Testes adicionados
 
-### `/api/ai` — 24 verificações
+### `/api/ai` — 25 verificações
 
 - JWT inválido não consulta consentimento.
 - Resposta de usuário sem id é recusada.
@@ -129,7 +130,8 @@ O cache não contém conta, diário ou horário de consumo. Individualizá-lo re
 - `user_id` do corpo não é aceito.
 - Consentimento desativado bloqueia chamada direta, mesmo com `aiEnabled: true` no corpo.
 - Consentimento ausente bloqueia.
-- Consentimento malformado/inconsistente bloqueia.
+- Estados permitidos: `true/on`, `true/auto` legado e `true` sem `aiChoice`.
+- Estados negados: `false/off`, `false/auto`, `true/off`, `false/on`, `aiEnabled` não booleano, `aiChoice` desconhecido/nulo, perfil ausente, perfil em array, `data` nulo e linha ausente.
 - Falha da consulta de consentimento retorna 503.
 - Revogação bloqueia chamadas seguintes.
 - Foto e tarefa de refeição também exigem consentimento.
@@ -153,7 +155,7 @@ O cache não contém conta, diário ou horário de consumo. Individualizá-lo re
 
 ### E2E
 
-Os 69 cenários existentes continuam passando, incluindo revogação de consentimento, bloqueio de foto sem consentimento e chamadas de IA do servidor.
+Os 70 cenários passam, incluindo revogação, bloqueio de foto sem consentimento e um novo cenário de persistência imediata: ligar a IA e enviar a pergunta sem esperar o `queueSave`, com o mock exigindo o perfil já salvo.
 
 ## 7. Testes executados e resultados
 
@@ -165,11 +167,11 @@ Os 69 cenários existentes continuam passando, incluindo revogação de consenti
 | Migrations | 6 migrations |
 | Rate limit de relatórios | 21 verificações |
 | Alimentos | 8 verificações |
-| IA | 24 verificações |
+| IA | 25 verificações |
 | Pesquisa | 18 verificações |
 | Food API | 16 verificações |
 | Relatórios | 29 verificações |
-| E2E | 69 cenários |
+| E2E | 70 cenários |
 
 Todas as suítes terminaram com **0 falhas**.
 
@@ -195,7 +197,7 @@ Distinção de ambientes:
 |---|---|---|---|
 | #1 | `e547438` | `main` | aberto, sem conflitos |
 | #2 | `42ea49b` | `main` | aberto, sem conflitos |
-| #3 | `1b4113f` | `main` | aberto, sem conflitos |
+| #3 | `05ebd06` | `main` | aberto, sem conflitos |
 | #4 | `f74bbdc` | `hardening/02-report-privacy` | aberto, base atualizada |
 
 A PR #4 deve ser integrada depois da #2. O merge final continua sendo uma ação humana; nenhum merge foi feito nesta rodada.
@@ -245,11 +247,29 @@ A PR #4 deve ser integrada depois da #2. O merge final continua sendo uma ação
 
 A branch `review/combined` contém a integração testada. O merge na `main` não foi executado.
 
-## 14. Recomendação objetiva
+## 14. Revisão final pré-merge
+
+Revisão pontual da condição de autorização em `api/ai.mjs`:
+
+- `aiEnabled: true` + `aiChoice: "on"`: autorizado.
+- `aiEnabled: true` + `aiChoice: "auto"`: autorizado como perfil legado; `aiEnabled` é a manifestação explícita preservada.
+- `aiEnabled: true` sem `aiChoice`: autorizado como perfil legado migrado.
+- `aiEnabled: false` + `aiChoice: "off"`: negado.
+- `aiEnabled: false` + `aiChoice: "auto"`: negado.
+- `aiEnabled: false` + `aiChoice: "on"`: negado (estado inconsistente).
+- `aiEnabled: true` + `aiChoice: "off"`: negado (estado inconsistente).
+- `aiChoice` desconhecido, nulo, perfil ausente/malformado ou `data` nulo: negado.
+- Consentimento ausente e falha de consulta: negados, sem chamada ao provedor.
+
+O frontend faz `saveNow()` quando há estado sujo antes de chamar `/api/ai`; o novo cenário E2E liga a IA e envia a pergunta imediatamente, com o mock recusando a chamada se o perfil ainda estiver desligado. A integração das PRs #1, #2, #4 e #3 foi refeita em `review/combined` e a regressão completa passou.
+
+Nenhuma migration foi alterada, nenhuma segunda fonte de consentimento foi criada e nenhuma operação de produção foi executada.
+
+## 15. Recomendação objetiva
 
 **APROVADO COM RESSALVAS** para revisão de merge.
 
-O consentimento de IA agora é respeitado no servidor, as chamadas diretas são bloqueadas antes de qualquer envio ao provedor, o IP/HMAC tem cobertura unitária e a regressão local passou. A liberação para produção continua condicionada a:
+O consentimento de IA é respeitado no servidor, estados inválidos são negados sem chamar o provedor, o IP/HMAC tem cobertura unitária e a regressão local passou. A liberação para produção continua condicionada a:
 
 - validação em staging com Supabase/PostgREST/Auth/Vercel reais;
 - conferência manual dos secrets e do header de IP;
