@@ -89,6 +89,14 @@ async function seed(data, user = "A") {
   });
 }
 
+async function seedReport(user, message) {
+  await api("/__test/seed-report", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ user, message })
+  });
+}
+
 async function setConfig(patch) {
   await api("/__test/config", {
     method: "POST",
@@ -1176,9 +1184,16 @@ await check("8j. botão Reportar envia mensagem e contexto", async () => {
     return current.reports?.length ? current.reports[0] : null;
   });
   equal(report.question, "sardinha", "pergunta enviada");
-  equal(report.version, "2.24.1", "versão enviada");
+  equal(report.version, "2.24.3", "versão enviada");
   equal(report.profile.name, undefined, "nome não deve ir no relatório");
-  assert(report.today.meals.length === 1, "refeição deveria ir no contexto");
+  equal(report.profile.weightKg, undefined, "peso não deve ir no relatório");
+  equal(report.profile.heightCm, undefined, "altura não deve ir no relatório");
+  equal(report.conversation, undefined, "histórico da conversa não deve ir no relatório");
+  equal(report.targets, undefined, "metas detalhadas não devem ir no relatório");
+  equal(report.today.meals.length, 1, "resumo das refeições deveria ir no contexto");
+  equal(report.today.meals[0].itemCount, 1, "contagem de itens da refeição");
+  equal(report.today.meals[0].items, undefined, "itens detalhados não devem ir no relatório");
+  assert(!text.includes('"conversation"'), "relatório não deve expor o histórico");
   await page.close();
 });
 
@@ -1353,16 +1368,39 @@ await check("10d. importa o resultado em CSV copiado do Supabase", async () => {
 await check("11. apagar todos os dados exige confirmação e limpa a conta", async () => {
   await resetAll();
   await seed(demoState());
+  await seedReport("A", "relatório da Ana");
+  await seedReport("B", "relatório do Bruno");
   const page = await newPage();
   await login(page, "A");
   await waitMain(page);
+  await page.evaluate((userId) => {
+    localStorage.setItem(`viva.pre-import.backup:${userId}`, JSON.stringify({ profile: { name: "segredo" } }));
+    localStorage.setItem("viva.pre-import.backup", JSON.stringify({ legado: true }));
+    localStorage.setItem(`viva.aiKey.v1:${userId}`, JSON.stringify({ provider: "openrouter", key: "sk-teste" }));
+    localStorage.setItem("viva.view.v2", "perfil");
+  }, USER_A.id);
   await goView(page, "perfil");
   await page.click("#btn-delete");
   assert((await textOf(page, "#delete-hint")).includes("5 segundos"), "primeiro toque deveria pedir confirmação");
+  assert((await textOf(page, "#delete-hint")).includes("relatórios"), "aviso deveria mencionar os relatórios");
   assert((await textOf(page, "#btn-delete")).includes("Toque de novo"), "botão deveria mudar de texto");
   await page.click("#btn-delete");
   await waitOnboarding(page);
   assert(!(await rowFor(USER_A.id)), "a linha da conta deveria ter sido apagada");
+  const current = await getState();
+  assert(current.reportRows.every((report) => report.user_id !== USER_A.id), "relatórios de A deveriam sumir");
+  assert(current.reportRows.some((report) => report.user_id === USER_B.id), "relatório de B deveria permanecer");
+  assert(current.reportDeletes.some((entry) => entry.userId === USER_A.id && entry.removed === 1), "exclusão deveria registrar um relatório removido");
+  const local = await page.evaluate((userId) => ({
+    backup: localStorage.getItem(`viva.pre-import.backup:${userId}`),
+    legacy: localStorage.getItem("viva.pre-import.backup"),
+    ai: localStorage.getItem(`viva.aiKey.v1:${userId}`),
+    view: localStorage.getItem("viva.view.v2")
+  }), USER_A.id);
+  assert(local.backup === null, "backup local da importação deveria sumir");
+  assert(local.legacy === null, "backup local antigo deveria sumir");
+  assert(local.ai === null, "chave de IA local deveria sumir");
+  assert(local.view === null, "última aba local deveria sumir");
   await page.close();
 });
 

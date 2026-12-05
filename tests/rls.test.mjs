@@ -10,6 +10,7 @@ const migrations = fs.readdirSync(migrationDir)
 
 const A = "11111111-1111-4111-8111-111111111111";
 const B = "22222222-2222-4222-8222-222222222222";
+const C = "33333333-3333-4333-8333-333333333333";
 
 let passed = 0;
 let failed = 0;
@@ -53,6 +54,12 @@ async function asAnon() {
   await db.query("select set_config('request.jwt.claims', '', false)");
 }
 
+async function asService() {
+  await db.exec("reset role");
+  await db.exec("set role service_role");
+  await db.query("select set_config('request.jwt.claims', $1, false)", [JSON.stringify({ role: "service_role" })]);
+}
+
 async function asAnonymous(id) {
   await db.exec("reset role");
   await db.exec("set role authenticated");
@@ -69,12 +76,14 @@ console.log("\nRLS da Viva (Postgres real via PGlite)\n");
 await db.exec(`
   create role anon nologin;
   create role authenticated nologin;
+  create role service_role nologin bypassrls;
   create schema auth;
   create table auth.users (id uuid primary key, email text);
   create function auth.uid() returns uuid language sql stable as $$
     select (nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub')::uuid
   $$;
-  grant usage on schema public to anon, authenticated;
+  grant usage on schema public to anon, authenticated, service_role;
+  grant usage on schema auth to authenticated, service_role;
 `);
 
 try {
@@ -177,7 +186,6 @@ await check("8. usuário A não apaga a linha de B", async () => {
 });
 
 await check("9. usuário A insere e atualiza a própria linha, e updated_at muda", async () => {
-  const C = "33333333-3333-4333-8333-333333333333";
   await asPostgres();
   await db.query("insert into auth.users (id, email) values ($1, 'carla@example.com') on conflict do nothing", [C]);
   await asUser(C);
@@ -337,6 +345,131 @@ await check("15. RPC grava, atualiza e conta o uso do cache", async () => {
     invalidUrl = error.code === "22023";
   }
   assert(invalidUrl, "URL fora de http(s) deveria ser recusada");
+});
+
+await check("16. RPC apaga somente dados e relatórios do próprio usuário", async () => {
+  await asPostgres();
+  await db.query("insert into public.viva_reports (user_id, message) values ($1, 'relatório A'), ($2, 'relatório C')", [A, C]);
+  await asUser(A);
+  await db.query("select public.viva_delete_my_data()");
+  await asPostgres();
+  equal(await countRows("where user_id = $1", [A]), 0, "dados de A devem ser apagados");
+  equal(await countRows("where user_id = $1", [C]), 1, "dados de C devem permanecer");
+  const reports = await db.query("select user_id, message from public.viva_reports order by user_id");
+  equal(reports.rows.length, 1, "só o relatório de C deve permanecer");
+  equal(reports.rows[0].user_id, C, "relatório restante deve ser de C");
+
+  await asAnon();
+  let denied = false;
+  try {
+    await db.query("select public.viva_delete_my_data()");
+  } catch (error) {
+    denied = error.code === "42501";
+  }
+  assert(denied, "anon não deve executar a exclusão");
+});
+
+await check("17. retenção remove relatórios antigos e exige service_role", async () => {
+  await asPostgres();
+  await db.query(`
+    insert into public.viva_reports (user_id, message, created_at) values
+      ($1, 'antigo', now() - interval '120 days'),
+      ($1, 'novo', now())
+  `, [A]);
+  const removed = await db.query("select public.viva_prune_reports(interval '90 days') as n");
+  equal(removed.rows[0].n, 1, "um relatório antigo deve ser removido");
+  const remaining = await db.query("select message from public.viva_reports where user_id = $1", [A]);
+  equal(remaining.rows.length, 1, "o relatório recente deve permanecer");
+  equal(remaining.rows[0].message, "novo", "relatório recente preservado");
+
+  await asUser(A);
+  let denied = false;
+  try {
+    await db.query("select public.viva_prune_reports()");
+  } catch (error) {
+    denied = error.code === "42501";
+  }
+  assert(denied, "authenticated não deve executar a retenção");
+
+  await asPostgres();
+  let invalid = false;
+  try {
+    await db.query("select public.viva_prune_reports(interval '1 hour')");
+  } catch (error) {
+    invalid = error.code === "22023";
+  }
+  assert(invalid, "prazo menor que 1 dia deve ser recusado");
+
+  await db.exec("set role service_role");
+  const pruned = await db.query("select public.viva_prune_reports(interval '1 day') as n");
+  equal(pruned.rows[0].n, 0, "não deve remover relatório recente");
+  await asPostgres();
+});
+
+await check("18. usuário não lê relatórios, nem os próprios", async () => {
+  await asPostgres();
+  await db.query("delete from public.viva_reports");
+  await db.query("insert into public.viva_reports (user_id, message) values ($1, 'relatório privado')", [A]);
+  await asUser(A);
+  let denied = false;
+  try {
+    await db.query("select * from public.viva_reports");
+  } catch (error) {
+    denied = error.code === "42501";
+  }
+  assert(denied, "authenticated não deve ler viva_reports");
+
+  await asAnon();
+  denied = false;
+  try {
+    await db.query("select * from public.viva_reports");
+  } catch (error) {
+    denied = error.code === "42501";
+  }
+  assert(denied, "anon não deve ler viva_reports");
+
+  await asService();
+  const visible = await db.query("select count(*)::int as n from public.viva_reports");
+  equal(visible.rows[0].n, 1, "service_role deve ler os relatórios");
+});
+
+await check("19. usuário só insere relatório para si", async () => {
+  await asPostgres();
+  await db.query("delete from public.viva_reports");
+  await asUser(A);
+  const own = await db.query("insert into public.viva_reports (user_id, message) values ($1, 'meu relatório')", [A]);
+  equal(own.affectedRows, 1, "insert do próprio relatório deve funcionar");
+
+  let denied = false;
+  try {
+    await db.query("insert into public.viva_reports (user_id, message) values ($1, 'relatório alheio')", [B]);
+  } catch (error) {
+    denied = error.code === "42501";
+  }
+  assert(denied, "insert para outro usuário deve ser negado");
+
+  await asAnon();
+  denied = false;
+  try {
+    await db.query("insert into public.viva_reports (user_id, message) values ($1, 'anon')", [A]);
+  } catch (error) {
+    denied = error.code === "42501";
+  }
+  assert(denied, "anon não deve inserir relatório");
+
+  await asPostgres();
+  const remaining = await db.query("select count(*)::int as n from public.viva_reports");
+  equal(remaining.rows[0].n, 1, "apenas o relatório do próprio usuário deve existir");
+});
+
+await check("20. service_role lê e apaga relatórios", async () => {
+  await asService();
+  const before = await db.query("select count(*)::int as n from public.viva_reports");
+  equal(before.rows[0].n, 1, "service_role deve ler o relatório");
+  await db.query("delete from public.viva_reports");
+  const after = await db.query("select count(*)::int as n from public.viva_reports");
+  equal(after.rows[0].n, 0, "service_role deve apagar relatórios");
+  await asPostgres();
 });
 
 await asPostgres();

@@ -6,19 +6,54 @@ const TABLE = "viva_reports";
 const MAX_MESSAGE = 8000;
 const MAX_CONTEXT = 24000;
 const MAX_BODY = 65536;
+const MAX_DEPTH = 4;
+const MAX_ARRAY = 20;
 const KINDS = new Set(["chat", "photo", "meal", "other"]);
-const CONTEXT_KEYS = [
-  "app",
-  "createdAt",
-  "screen",
-  "answer",
-  "conversation",
-  "profile",
-  "targets",
-  "today",
-  "userAgent",
-  "url"
-];
+
+const EMAIL_RE = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
+const JWT_RE = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
+const BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/-]{8,}=*/gi;
+const KEY_RE = /\b(?:sk|pk|rk|ghp|github_pat|xox[baprs])[-_][A-Za-z0-9_-]{8,}\b/g;
+const CPF_RE = /\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g;
+const PHONE_RE = /\b(?:\+?55\s?)?\(?\d{2}\)?\s?9?\d{4}[- ]?\d{4}\b/g;
+
+const CONTEXT_SCHEMA = {
+  app: { type: "string", max: 40 },
+  createdAt: { type: "string", max: 40 },
+  screen: { type: "string", max: 40 },
+  answer: { type: "string", max: 4000 },
+  profile: {
+    type: "object",
+    fields: {
+      age: { type: "number" },
+      goal: { type: "string", max: 20 },
+      aiEnabled: { type: "boolean" }
+    }
+  },
+  today: {
+    type: "object",
+    fields: {
+      totals: {
+        type: "object",
+        fields: {
+          kcal: { type: "number" },
+          protein: { type: "number" },
+          carbs: { type: "number" },
+          fat: { type: "number" }
+        }
+      },
+      meals: [{
+        type: "object",
+        fields: {
+          label: { type: "string", max: 40 },
+          itemCount: { type: "number" }
+        }
+      }]
+    }
+  },
+  userAgent: { type: "string", max: 300 },
+  url: { type: "url", max: 500 }
+};
 
 function json(res, status, body) {
   res.status(status);
@@ -35,21 +70,78 @@ function readBody(req) {
   return null;
 }
 
-function clip(value, max) {
-  return String(value || "").slice(0, max);
-}
-
 function plainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function sanitizeString(value, max) {
+  return String(value || "")
+    .replace(EMAIL_RE, "[email]")
+    .replace(JWT_RE, "[token]")
+    .replace(BEARER_RE, "Bearer [token]")
+    .replace(KEY_RE, "[key]")
+    .replace(CPF_RE, "[cpf]")
+    .replace(PHONE_RE, "[telefone]")
+    .slice(0, max);
+}
+
+function sanitizeUrl(value, max) {
+  try {
+    const url = new URL(String(value));
+    if (!/^https?:$/.test(url.protocol)) return null;
+    return `${url.origin}${url.pathname}`.slice(0, max);
+  } catch {
+    return null;
+  }
+}
+
+function cleanValue(value, rule, depth = 0) {
+  if (value === null || value === undefined || depth > MAX_DEPTH) return null;
+  if (Array.isArray(rule)) {
+    if (!Array.isArray(value)) return null;
+    return value.slice(0, MAX_ARRAY)
+      .map((item) => cleanValue(item, rule[0], depth + 1))
+      .filter((item) => item !== null);
+  }
+  if (rule.type === "string") {
+    return typeof value === "string" ? sanitizeString(value, rule.max) : null;
+  }
+  if (rule.type === "number") {
+    return typeof value === "number" && Number.isFinite(value) ? value : null;
+  }
+  if (rule.type === "boolean") {
+    return typeof value === "boolean" ? value : null;
+  }
+  if (rule.type === "url") {
+    return typeof value === "string" ? sanitizeUrl(value, rule.max) : null;
+  }
+  if (rule.type === "object") {
+    if (!plainObject(value)) return null;
+    const out = {};
+    for (const [key, childRule] of Object.entries(rule.fields)) {
+      if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+      const clean = cleanValue(value[key], childRule, depth + 1);
+      if (clean !== null) out[key] = clean;
+    }
+    return out;
+  }
+  return null;
 }
 
 function contextFrom(body) {
   const source = plainObject(body.context) ? body.context : body;
   const context = {};
-  for (const key of CONTEXT_KEYS) {
-    if (Object.prototype.hasOwnProperty.call(source, key)) context[key] = source[key];
+  for (const [key, rule] of Object.entries(CONTEXT_SCHEMA)) {
+    if (!Object.prototype.hasOwnProperty.call(source, key)) continue;
+    const clean = cleanValue(source[key], rule, 0);
+    if (clean !== null) context[key] = clean;
   }
   return context;
+}
+
+function byteSize(value) {
+  const text = JSON.stringify(value);
+  return typeof Buffer === "undefined" ? text.length : Buffer.byteLength(text, "utf8");
 }
 
 export default async function handler(req, res) {
@@ -89,7 +181,7 @@ export default async function handler(req, res) {
     return;
   }
 
-  const bodySize = JSON.stringify(body).length;
+  const bodySize = byteSize(body);
   if (bodySize > MAX_BODY) {
     json(res, 413, { error: "payload_too_large" });
     return;
@@ -99,29 +191,41 @@ export default async function handler(req, res) {
     json(res, 400, { error: "invalid_context" });
     return;
   }
+  if (body.version !== undefined && typeof body.version !== "string") {
+    json(res, 400, { error: "invalid_version" });
+    return;
+  }
+  if (body.kind !== undefined && typeof body.kind !== "string") {
+    json(res, 400, { error: "invalid_kind" });
+    return;
+  }
+  if (body.question !== undefined && typeof body.question !== "string") {
+    json(res, 400, { error: "invalid_message" });
+    return;
+  }
 
-  const kind = clip(body.kind || "chat", 40).trim().toLowerCase();
+  const version = /^\d{1,3}(?:\.\d{1,3}){1,3}$/.test(body.version || "") ? body.version : "";
+  const kind = String(body.kind || "chat").trim().toLowerCase().slice(0, 40);
   if (!KINDS.has(kind)) {
     json(res, 400, { error: "invalid_kind" });
     return;
   }
 
-  const message = typeof body.question === "string" ? body.question : "";
-  if (message.length > MAX_MESSAGE) {
+  if ((body.question || "").length > MAX_MESSAGE) {
     json(res, 413, { error: "message_too_large" });
     return;
   }
 
+  const message = sanitizeString(body.question || "", MAX_MESSAGE);
   const context = contextFrom(body);
-  const contextSize = JSON.stringify(context).length;
-  if (contextSize > MAX_CONTEXT) {
+  if (byteSize(context) > MAX_CONTEXT) {
     json(res, 413, { error: "context_too_large" });
     return;
   }
 
   const report = {
     user_id: user.id,
-    app_version: clip(body.version, 40),
+    app_version: version,
     kind,
     message,
     context

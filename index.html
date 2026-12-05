@@ -949,7 +949,7 @@ img,svg{display:block}
       <h2 id="report-title">Reportar problema</h2>
       <button type="submit" class="icon-btn" value="cancel" aria-label="Fechar relatório">×</button>
     </header>
-    <p class="report-hint">Revise o relatório. Ele inclui sua mensagem, a resposta da Viva, seu perfil sem nome ou e-mail, as refeições de hoje e a versão do app.</p>
+    <p class="report-hint">Revise o relatório. Ele inclui sua pergunta, a resposta da Viva, a tela, a versão, um resumo do dia (totais e rótulos das refeições) e dados técnicos do navegador. Não inclui nome, e-mail, peso, altura, alimentos detalhados nem histórico da conversa.</p>
     <textarea id="report-text" readonly aria-label="Relatório"></textarea>
     <div class="report-actions">
       <button type="button" class="btn btn-ghost btn-sm" id="report-copy">Copiar</button>
@@ -1001,7 +1001,7 @@ img,svg{display:block}
   const LS_PKCE = "viva.pkce.v2";
   const LS_VIEW = "viva.view.v2";
   const VERSION = 2;
-  const APP_VERSION = "2.24.1";
+  const APP_VERSION = "2.24.3";
   const SAVE_DELAY = 700;
   const CHAT_MAX = 60;
 
@@ -1543,7 +1543,7 @@ img,svg{display:block}
         });
       } catch { /* sair localmente mesmo sem rede */ }
     }
-    if (user) clearAIKey();
+    clearLocalUserData();
     storeSession(null);
     state = null;
     user = null;
@@ -2735,6 +2735,23 @@ img,svg{display:block}
     localStorage.removeItem(aiStoreKey());
   }
 
+  function preImportBackupKey() {
+    return `viva.pre-import.backup:${user?.id || "local"}`;
+  }
+
+  function clearLocalUserData() {
+    try {
+      for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+        const key = localStorage.key(i);
+        if (!key) continue;
+        if (key === AI_STORE || key.startsWith(`${AI_STORE}:`) || key === "viva.pre-import.backup" || key.startsWith("viva.pre-import.backup:")) {
+          localStorage.removeItem(key);
+        }
+      }
+      localStorage.removeItem(LS_VIEW);
+    } catch { /* armazenamento indisponível */ }
+  }
+
   function activeAIConfig() {
     const own = loadAIKey();
     if (own) {
@@ -3485,33 +3502,20 @@ img,svg{display:block}
       screen: currentView,
       question: question?.text || "",
       answer: answer?.text || "",
-      conversation: messages.slice(Math.max(0, index - 5), index + 1).map((message) => ({
-        role: message.role,
-        text: message.text,
-        at: message.at
-      })),
       profile: state.profile ? {
         age: state.profile.age,
-        heightCm: state.profile.heightCm,
-        weightKg: state.profile.weightKg,
         goal: state.profile.goal,
         aiEnabled: !!state.profile.aiEnabled
       } : null,
-      targets: state.targets,
       today: {
         totals: dayTotals(),
         meals: (day.meals || []).map((meal) => ({
           label: meal.label,
-          items: (meal.items || []).map((item) => ({
-            name: item.name,
-            grams: item.grams,
-            kcal: item.kcal,
-            source: item.source
-          }))
+          itemCount: (meal.items || []).length
         }))
       },
       userAgent: navigator.userAgent,
-      url: location.href
+      url: `${location.origin}${location.pathname}`
     };
   }
 
@@ -4861,7 +4865,7 @@ img,svg{display:block}
     try {
       const backup = { app: "Viva", version: VERSION, exportedAt: nowIso(), account: { email: user?.email || "" }, data: previous };
       downloadJSON(backup, `viva-antes-importacao-${ymd()}.json`);
-      try { localStorage.setItem("viva.pre-import.backup", JSON.stringify(backup)); } catch { /* backup local opcional */ }
+      try { localStorage.setItem(preImportBackupKey(), JSON.stringify(backup)); } catch { /* backup local opcional */ }
     } catch { /* o backup em arquivo pode ser bloqueado pelo navegador */ }
     state = pendingImport;
     selectedDayKey = ymd();
@@ -4894,7 +4898,7 @@ img,svg{display:block}
       deleteArmed = Date.now() + 5000;
       button.dataset.armed = "true";
       button.textContent = "Toque de novo para apagar tudo";
-      $("#delete-hint").textContent = "Você tem 5 segundos para confirmar. Isso apaga o diário desta conta.";
+      $("#delete-hint").textContent = "Você tem 5 segundos para confirmar. Isso apaga o diário, os relatórios e a chave de IA desta conta.";
       setTimeout(() => { if (deleteArmed && Date.now() >= deleteArmed) disarmDelete(); }, 5100);
       return;
     }
@@ -4907,15 +4911,19 @@ img,svg{display:block}
     button.disabled = true;
     button.textContent = "Apagando…";
     try {
-      const res = await apiFetch(`/rest/v1/viva_data?user_id=eq.${user.id}`, { method: "DELETE" });
-      if (!res.ok && res.status !== 404) throw new ApiError("delete", res.status);
-      clearAIKey();
+      const res = await apiFetch("/rest/v1/rpc/viva_delete_my_data", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}"
+      });
+      if (!res.ok) throw new ApiError("delete", res.status);
+      clearLocalUserData();
       state = emptyState();
       const form = $("#profile-form");
       if (form) form.reset();
       prepareOnboarding();
       show("screen-onboarding");
-      toast("Dados apagados.");
+      toast("Dados e relatórios apagados.");
     } catch {
       toast("Não consegui apagar agora. Tente de novo.");
     } finally {

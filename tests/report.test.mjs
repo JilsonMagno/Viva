@@ -135,13 +135,16 @@ await check("corpo acima do limite é recusado", async () => {
   assert(inserted === null, "não deveria gravar");
 });
 
-await check("contexto acima do limite é recusado", async () => {
+await check("campos de texto acima do limite são truncados", async () => {
   inserted = null;
   const res = response();
-  await handler(request({ question: "teste", context: { screen: "x".repeat(24001) } }), res);
-  assert(res.statusCode === 413, `status ${res.statusCode}`);
-  assert(res.body.error === "context_too_large", "erro");
-  assert(inserted === null, "não deveria gravar");
+  await handler(request({
+    question: "teste",
+    context: { screen: "x".repeat(24001), answer: "y".repeat(5000) }
+  }), res);
+  assert(res.statusCode === 200, `status ${res.statusCode}`);
+  assert(inserted.context.screen.length === 40, "tela deve ser truncada");
+  assert(inserted.context.answer.length === 4000, "resposta deve ser truncada");
 });
 
 await check("campos desconhecidos são removidos do contexto", async () => {
@@ -161,16 +164,90 @@ await check("payload do app é limitado aos campos permitidos", async () => {
   inserted = null;
   const res = response();
   await handler(request({
-    version: "2.24.1",
+    version: "2.24.3",
     question: "teste",
     answer: "resposta",
-    profile: { name: "Ana" },
+    profile: { name: "Ana", age: 32, goal: "lose", weightKg: 74.5 },
+    targets: { kcal: 1800 },
     apiKey: "segredo"
   }), res);
   assert(res.statusCode === 200, `status ${res.statusCode}`);
   assert(inserted.context.answer === "resposta", "resposta permitida");
-  assert(inserted.context.profile.name === "Ana", "perfil permitido");
+  assert(inserted.context.profile.age === 32, "idade permitida");
+  assert(inserted.context.profile.goal === "lose", "objetivo permitido");
+  assert(inserted.context.profile.name === undefined, "nome não deve ser gravado");
+  assert(inserted.context.profile.weightKg === undefined, "peso não deve ser gravado");
+  assert(inserted.context.targets === undefined, "metas detalhadas não devem ser gravadas");
   assert(inserted.context.apiKey === undefined, "chave não deve ser gravada");
+});
+
+await check("objetos aninhados e arrays são sanitizados recursivamente", async () => {
+  inserted = null;
+  const res = response();
+  await handler(request({
+    question: "teste",
+    context: {
+      profile: { age: 32, goal: "lose", name: "Ana", nested: { email: "ana@example.com" } },
+      today: {
+        totals: { kcal: 100, protein: 5, carbs: 10, fat: 2, burned: 50 },
+        meals: Array.from({ length: 25 }, (_, index) => ({
+          label: `Refeição ${index + 1}`,
+          itemCount: index + 1,
+          items: [{ name: "segredo" }]
+        }))
+      },
+      unknown: { token: "abc" }
+    }
+  }), res);
+  assert(res.statusCode === 200, `status ${res.statusCode}`);
+  assert(inserted.context.profile.name === undefined, "nome aninhado não deve ser gravado");
+  assert(inserted.context.profile.nested === undefined, "objeto aninhado desconhecido não deve ser gravado");
+  assert(inserted.context.today.meals.length === 20, "array deve ser limitado a 20 itens");
+  assert(inserted.context.today.meals[0].items === undefined, "itens detalhados não devem ser gravados");
+  assert(inserted.context.today.totals.burned === undefined, "campo desconhecido de totais não deve ser gravado");
+  assert(inserted.context.unknown === undefined, "chave desconhecida não deve ser gravada");
+});
+
+await check("e-mails, tokens, CPF e telefone são removidos de textos", async () => {
+  inserted = null;
+  const res = response();
+  await handler(request({
+    question: "meu email ana@example.com, CPF 123.456.789-00, telefone 11 99999-8888 e chave sk-abcdefgh12345678",
+    context: { answer: "Bearer abcdefgh12345678 e eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop" }
+  }), res);
+  assert(res.statusCode === 200, `status ${res.statusCode}`);
+  assert(inserted.message.includes("[email]"), "e-mail deve ser mascarado");
+  assert(inserted.message.includes("[cpf]"), "CPF deve ser mascarado");
+  assert(inserted.message.includes("[telefone]"), "telefone deve ser mascarado");
+  assert(inserted.message.includes("[key]"), "chave deve ser mascarada");
+  assert(!inserted.message.includes("ana@example.com"), "e-mail não deve permanecer");
+  assert(inserted.context.answer.includes("[token]"), "token deve ser mascarado");
+});
+
+await check("URL do contexto perde query e fragmento", async () => {
+  inserted = null;
+  const res = response();
+  await handler(request({
+    question: "teste",
+    context: { url: "https://viva.example/app?token=segredo#perfil" }
+  }), res);
+  assert(res.statusCode === 200, `status ${res.statusCode}`);
+  assert(inserted.context.url === "https://viva.example/app", "URL deve manter apenas origem e caminho");
+});
+
+await check("tipos inválidos são recusados", async () => {
+  for (const [body, error] of [
+    [{ question: { text: "teste" } }, "invalid_message"],
+    [{ version: 2.24 }, "invalid_version"],
+    [{ kind: 1 }, "invalid_kind"]
+  ]) {
+    inserted = null;
+    const res = response();
+    await handler(request(body), res);
+    assert(res.statusCode === 400, `status ${res.statusCode} para ${error}`);
+    assert(res.body.error === error, `erro ${error}`);
+    assert(inserted === null, "não deveria gravar");
+  }
 });
 
 globalThis.fetch = originalFetch;
@@ -178,4 +255,4 @@ if (failed) {
   console.error(`\n${failed} falha(s).`);
   process.exit(1);
 }
-console.log("\n12 verificações ok, 0 falha(s).");
+console.log("\n16 verificações ok, 0 falha(s).");
