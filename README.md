@@ -290,7 +290,7 @@ O endpoint `/api/report` limita o corpo a 64 KB, a mensagem a 8.000 caracteres e
 
 A interface mostra o relatório antes do envio. O payload padrão não inclui nome, e-mail, peso, altura, alimentos detalhados nem histórico da conversa: envia a pergunta, a resposta, a tela, a versão, totais do dia e rótulos/contagem de refeições.
 
-Para ativar em produção, aplique as migrações `supabase/migrations/20261122180000_reports.sql` e `supabase/migrations/20261122210000_harden_reports.sql`. A segunda cria a tabela se ela ainda não existir, aplica RLS e adiciona as funções de exclusão e retenção.
+Para ativar em produção, aplique as migrações `supabase/migrations/20261122180000_reports.sql`, `supabase/migrations/20261122210000_harden_reports.sql` e `supabase/migrations/20261122220000_data_deletion_retention.sql`. A segunda cria a tabela se ela ainda não existir e aplica RLS; a terceira reforça grants, índice de retenção e a função de exclusão.
 
 ## Exclusão e retenção
 
