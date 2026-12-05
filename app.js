@@ -3450,6 +3450,12 @@
     const analyze = $("#photo-analyze");
     const note = $("#photo-note");
     if (!status) return;
+    if (!state?.profile?.aiEnabled) {
+      status.textContent = "IA desligada";
+      if (analyze) analyze.disabled = true;
+      if (note) note.textContent = "Ligue a IA em Perfil para calcular por foto.";
+      return;
+    }
     const config = activeAIConfig();
     if (!config) {
       status.textContent = "IA não configurada";
@@ -3611,6 +3617,11 @@
   }
 
   async function analyzeDishPhoto() {
+    if (!state?.profile?.aiEnabled) {
+      updatePhotoAvailability();
+      toast("Ligue a IA em Perfil para calcular por foto.");
+      return;
+    }
     if (!PHOTO.dataUrl || photoBusy) return;
     photoBusy = true;
     updatePhotoAvailability();
