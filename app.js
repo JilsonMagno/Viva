@@ -1731,8 +1731,8 @@
 
   const WELCOME = "Oi! Eu sou a Viva. Posso anotar refeições, água, treino e peso, responder perguntas com pesquisa na web quando a IA está ligada e montar uma lista de compras com orçamento. Ex.: “comi 2 ovos e um pão”, “bebi 500 ml de água”, “pesquise sobre creatina” ou “tenho R$ 150 para compras”.";
 
-  function aiStoreKey() {
-    return `${AI_STORE}:${user?.id || "local"}`;
+  function aiStoreKey(userId = user?.id) {
+    return `${AI_STORE}:${userId || "local"}`;
   }
 
   function loadAIKey() {
@@ -1754,18 +1754,31 @@
     localStorage.removeItem(aiStoreKey());
   }
 
-  function preImportBackupKey() {
-    return `viva.pre-import.backup:${user?.id || "local"}`;
+  function preImportBackupKey(userId = user?.id) {
+    return `viva.pre-import.backup:${userId || "local"}`;
+  }
+
+  function hasOtherAccountLocalData(userId) {
+    const current = userId || "local";
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      const aiOwner = key.startsWith(`${AI_STORE}:`) ? key.slice(AI_STORE.length + 1) : null;
+      const backupOwner = key.startsWith("viva.pre-import.backup:") ? key.slice("viva.pre-import.backup:".length) : null;
+      if ((aiOwner && aiOwner !== current) || (backupOwner && backupOwner !== current)) return true;
+    }
+    return false;
   }
 
   function clearLocalUserData() {
     try {
-      for (let i = localStorage.length - 1; i >= 0; i -= 1) {
-        const key = localStorage.key(i);
-        if (!key) continue;
-        if (key === AI_STORE || key.startsWith(`${AI_STORE}:`) || key === "viva.pre-import.backup" || key.startsWith("viva.pre-import.backup:")) {
-          localStorage.removeItem(key);
-        }
+      const userId = user?.id || "local";
+      localStorage.removeItem(aiStoreKey(userId));
+      localStorage.removeItem(preImportBackupKey(userId));
+      // Chaves antigas não têm dono. Só remova quando não houver outra conta no navegador.
+      if (!hasOtherAccountLocalData(userId)) {
+        localStorage.removeItem(AI_STORE);
+        localStorage.removeItem("viva.pre-import.backup");
       }
       localStorage.removeItem(LS_VIEW);
     } catch { /* armazenamento indisponível */ }

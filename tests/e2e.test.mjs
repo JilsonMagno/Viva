@@ -1411,6 +1411,66 @@ await check("11. apagar todos os dados exige confirmação e limpa a conta", asy
   await page.close();
 });
 
+await check("11b. exclusão de A preserva dados locais de B", async () => {
+  await resetAll();
+  await seed(demoState());
+  await seed(demoState({ profile: { ...demoState().profile, name: "Bruno" }, days: {} }), "B");
+  const page = await newPage();
+  await login(page, "A");
+  await waitMain(page);
+  await page.evaluate(({ a, b }) => {
+    localStorage.setItem(`viva.pre-import.backup:${a}`, JSON.stringify({ profile: { name: "segredo A" } }));
+    localStorage.setItem(`viva.pre-import.backup:${b}`, JSON.stringify({ profile: { name: "segredo B" } }));
+    localStorage.setItem(`viva.aiKey.v1:${a}`, JSON.stringify({ provider: "openrouter", key: "sk-a" }));
+    localStorage.setItem(`viva.aiKey.v1:${b}`, JSON.stringify({ provider: "openrouter", key: "sk-b" }));
+    localStorage.setItem("viva.pre-import.backup", JSON.stringify({ legado: true }));
+  }, { a: USER_A.id, b: USER_B.id });
+  await goView(page, "perfil");
+  await page.click("#btn-delete");
+  await page.click("#btn-delete");
+  await waitOnboarding(page);
+  const local = await page.evaluate(({ a, b }) => ({
+    aBackup: localStorage.getItem(`viva.pre-import.backup:${a}`),
+    aAI: localStorage.getItem(`viva.aiKey.v1:${a}`),
+    bBackup: localStorage.getItem(`viva.pre-import.backup:${b}`),
+    bAI: localStorage.getItem(`viva.aiKey.v1:${b}`),
+    legacy: localStorage.getItem("viva.pre-import.backup")
+  }), { a: USER_A.id, b: USER_B.id });
+  assert(local.aBackup === null && local.aAI === null, "dados locais de A deveriam sumir");
+  assert(local.bBackup !== null && local.bAI !== null, "dados locais de B deveriam permanecer");
+  assert(local.legacy !== null, "chave antiga sem dono não deve ser removida quando há outra conta");
+  assert(!(await rowFor(USER_A.id)), "linha de A deveria sumir");
+  assert(await rowFor(USER_B.id), "linha de B deveria permanecer");
+  await page.close();
+});
+
+await check("11c. falha de rede na exclusão não limpa a conta local nem mostra sucesso", async () => {
+  await resetAll();
+  await seed(demoState());
+  const page = await newPage();
+  await login(page, "A");
+  await waitMain(page);
+  await page.evaluate((userId) => {
+    localStorage.setItem(`viva.pre-import.backup:${userId}`, JSON.stringify({ profile: { name: "manter" } }));
+    localStorage.setItem(`viva.aiKey.v1:${userId}`, JSON.stringify({ provider: "openrouter", key: "sk-manter" }));
+  }, USER_A.id);
+  await setConfig({ deleteMode: "fail" });
+  await goView(page, "perfil");
+  await page.click("#btn-delete");
+  await page.click("#btn-delete");
+  await page.waitForFunction(() => document.getElementById("toast").innerText.includes("Não consegui apagar"), { timeout: 5000 });
+  assert(await page.$eval("#screen-main", (element) => !element.hidden), "deveria continuar na tela principal");
+  assert(await page.$eval("#screen-onboarding", (element) => element.hidden), "não deveria mostrar onboarding");
+  assert(await rowFor(USER_A.id), "dados remotos deveriam permanecer");
+  const local = await page.evaluate((userId) => ({
+    backup: localStorage.getItem(`viva.pre-import.backup:${userId}`),
+    ai: localStorage.getItem(`viva.aiKey.v1:${userId}`)
+  }), USER_A.id);
+  assert(local.backup !== null && local.ai !== null, "dados locais deveriam permanecer após falha");
+  await setConfig({ deleteMode: "ok" });
+  await page.close();
+});
+
 await check("12. sair da conta revoga a sessão e volta ao login", async () => {
   await resetAll();
   await seed(demoState());
@@ -1424,6 +1484,35 @@ await check("12. sair da conta revoga a sessão e volta ao login", async () => {
   equal(await page.evaluate(() => localStorage.getItem("viva.session.v2")), null, "sessão local deveria sumir");
   const state = await getState();
   assert(!state.tokens.includes(token), "token deveria ter sido revogado no servidor");
+  await page.close();
+});
+
+await check("12b. logout de A preserva dados locais de B", async () => {
+  await resetAll();
+  await seed(demoState());
+  await seed(demoState({ profile: { ...demoState().profile, name: "Bruno" }, days: {} }), "B");
+  const page = await newPage();
+  await login(page, "A");
+  await waitMain(page);
+  await page.evaluate(({ a, b }) => {
+    localStorage.setItem(`viva.pre-import.backup:${a}`, JSON.stringify({ profile: { name: "A" } }));
+    localStorage.setItem(`viva.pre-import.backup:${b}`, JSON.stringify({ profile: { name: "B" } }));
+    localStorage.setItem(`viva.aiKey.v1:${a}`, JSON.stringify({ provider: "openrouter", key: "sk-a" }));
+    localStorage.setItem(`viva.aiKey.v1:${b}`, JSON.stringify({ provider: "openrouter", key: "sk-b" }));
+  }, { a: USER_A.id, b: USER_B.id });
+  await goView(page, "perfil");
+  await page.click("#btn-logout");
+  await page.waitForFunction(() => !document.getElementById("screen-login").hidden, { timeout: 5000 });
+  const local = await page.evaluate(({ a, b }) => ({
+    aBackup: localStorage.getItem(`viva.pre-import.backup:${a}`),
+    aAI: localStorage.getItem(`viva.aiKey.v1:${a}`),
+    bBackup: localStorage.getItem(`viva.pre-import.backup:${b}`),
+    bAI: localStorage.getItem(`viva.aiKey.v1:${b}`),
+    session: localStorage.getItem("viva.session.v2")
+  }), { a: USER_A.id, b: USER_B.id });
+  assert(local.session === null, "sessão local deveria sumir");
+  assert(local.aBackup === null && local.aAI === null, "dados locais de A deveriam sumir");
+  assert(local.bBackup !== null && local.bAI !== null, "dados locais de B deveriam permanecer");
   await page.close();
 });
 
