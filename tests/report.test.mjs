@@ -1,8 +1,12 @@
 import { createHmac } from "node:crypto";
 
 let failed = 0;
+let passed = 0;
 function check(name, fn) {
-  return Promise.resolve().then(fn).then(() => console.log(`ok  ${name}`)).catch((error) => {
+  return Promise.resolve().then(fn).then(() => {
+    passed += 1;
+    console.log(`ok  ${name}`);
+  }).catch((error) => {
     failed += 1;
     console.error(`FAIL ${name}\n     ${error.message}`);
   });
@@ -33,6 +37,8 @@ function request(body, headers = {}) {
 }
 
 const IP_HASH = createHmac("sha256", "ip-secret").update("203.0.113.10").digest("hex");
+const IPV6 = "2001:db8::1";
+const IPV6_HASH = createHmac("sha256", "ip-secret").update(IPV6).digest("hex");
 
 let insertMode = "ok";
 let inserted = null;
@@ -138,6 +144,62 @@ await check("IP ausente ou inválido na Vercel falha fechado", async () => {
     assert(res.body.error === "rate_limit_unavailable", "erro");
     assert(quotaCalls === 0, "não deveria consultar a cota sem IP válido");
     assert(inserted === null, "não deveria gravar");
+  }
+});
+
+await check("IPv4 e IPv6 válidos são normalizados e hasheados", async () => {
+  for (const [ip, hash] of [["203.0.113.10", IP_HASH], [IPV6, IPV6_HASH], [" 203.0.113.10 ", IP_HASH]]) {
+    quotaCalls = 0;
+    quotaBody = "";
+    const res = response();
+    await handler(request({ question: "teste", context: {} }, { "x-vercel-forwarded-for": ip }), res);
+    assert(res.statusCode === 200, `status ${res.statusCode} para ${ip}`);
+    assert(quotaCalls === 1, "deve consultar a cota");
+    assert(quotaBody.includes(hash), `hash esperado para ${ip}`);
+    assert(!quotaBody.includes(ip.trim()), "IP puro não pode ir para a cota");
+  }
+});
+
+await check("formatos malformados de IP são rejeitados", async () => {
+  for (const header of ["203.0.113.10:443", "999.999.999.999", "::gg", "2001:db8::1/64"]) {
+    quotaCalls = 0;
+    inserted = null;
+    const res = response();
+    await handler(request({ question: "teste", context: {} }, { "x-vercel-forwarded-for": header }), res);
+    assert(res.statusCode === 503, `status ${res.statusCode} para ${header}`);
+    assert(quotaCalls === 0, "não deveria consultar a cota");
+    assert(inserted === null, "não deveria gravar");
+  }
+});
+
+await check("preview sem IP não usa limite por IP e mantém limite por usuário", async () => {
+  process.env.VERCEL_ENV = "preview";
+  try {
+    const { default: previewHandler } = await import("../api/report.mjs?report-preview");
+    quotaCalls = 0;
+    quotaBody = "";
+    const res = response();
+    await previewHandler(request({ question: "teste", context: {} }, { "x-vercel-forwarded-for": "" }), res);
+    assert(res.statusCode === 200, `status ${res.statusCode}`);
+    assert(quotaCalls === 1, "deve consultar a cota");
+    assert(quotaBody === JSON.stringify({ p_user_id: "user-test", p_ip_hash: null }), "preview sem IP deve usar p_ip_hash null");
+  } finally {
+    process.env.VERCEL_ENV = "production";
+  }
+});
+
+await check("fora da Vercel o header de IP não é usado", async () => {
+  process.env.VERCEL = "0";
+  try {
+    const { default: localHandler } = await import("../api/report.mjs?report-local");
+    quotaCalls = 0;
+    quotaBody = "";
+    const res = response();
+    await localHandler(request({ question: "teste", context: {} }, { "x-vercel-forwarded-for": "203.0.113.10" }), res);
+    assert(res.statusCode === 200, `status ${res.statusCode}`);
+    assert(quotaBody.includes('"p_ip_hash":null'), "fora da Vercel não deve usar IP");
+  } finally {
+    process.env.VERCEL = "1";
   }
 });
 
@@ -409,4 +471,4 @@ if (failed) {
   console.error(`\n${failed} falha(s).`);
   process.exit(1);
 }
-console.log("\n24 verificações ok, 0 falha(s).");
+console.log(`\n${passed} verificações ok, 0 falha(s).`);
