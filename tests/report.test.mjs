@@ -27,8 +27,10 @@ let inserted = null;
 let quotaMode = "ok";
 let quotaCalls = 0;
 let quotaAuth = "";
+let quotaApikey = "";
 let quotaBody = "";
 const originalFetch = globalThis.fetch;
+process.env.SUPABASE_SERVICE_ROLE_KEY = "service-test";
 globalThis.fetch = async (url, options = {}) => {
   const target = String(url);
   if (target.includes("/auth/v1/user")) {
@@ -40,6 +42,7 @@ globalThis.fetch = async (url, options = {}) => {
   if (target.includes("/rest/v1/rpc/viva_consume_report_quota")) {
     quotaCalls += 1;
     quotaAuth = options.headers.Authorization;
+    quotaApikey = options.headers.apikey;
     quotaBody = options.body;
     if (quotaMode === "fail") return { ok: false, status: 503 };
     if (quotaMode === "invalid") return { ok: true, json: async () => ({}) };
@@ -73,17 +76,21 @@ await check("JWT inválido é recusado", async () => {
   assert(res.statusCode === 401, `status ${res.statusCode}`);
 });
 
-await check("cota é consultada antes de gravar e usa o JWT do usuário", async () => {
+await check("cota usa credencial de servidor e o user.id verificado", async () => {
   inserted = null;
   quotaCalls = 0;
   quotaAuth = "";
+  quotaApikey = "";
   quotaBody = "";
   const res = response();
-  await handler(request({ question: "teste", context: {} }), res);
+  await handler(request({ question: "teste", user_id: "outro-usuario", context: {} }), res);
   assert(res.statusCode === 200, `status ${res.statusCode}`);
   assert(quotaCalls === 1, "a RPC de cota deve ser chamada uma vez");
-  assert(quotaAuth === "Bearer token", "a cota deve usar o JWT do usuário");
-  assert(quotaBody === "{}", "a cota não deve receber a pergunta ou o contexto");
+  assert(quotaAuth === "Bearer service-test", "a cota deve usar a credencial de servidor");
+  assert(quotaApikey === "service-test", "apikey deve ser a credencial de servidor");
+  assert(quotaBody === JSON.stringify({ p_user_id: "user-test" }), "a cota deve receber apenas o user.id do JWT");
+  assert(!quotaBody.includes("teste"), "a cota não deve receber a pergunta");
+  assert(!quotaBody.includes("outro-usuario"), "a cota não deve aceitar user_id do corpo");
 });
 
 await check("cota esgotada responde 429 com Retry-After", async () => {
@@ -332,9 +339,24 @@ await check("tipos inválidos são recusados", async () => {
   }
 });
 
+await check("sem credencial de servidor, a cota falha fechada", async () => {
+  delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+  try {
+    const { default: handlerWithoutServiceKey } = await import("../api/report.mjs?report-no-service");
+    inserted = null;
+    const res = response();
+    await handlerWithoutServiceKey(request({ question: "teste", context: {} }), res);
+    assert(res.statusCode === 503, `status ${res.statusCode}`);
+    assert(res.body.error === "rate_limit_unavailable", "erro");
+    assert(inserted === null, "não deveria gravar");
+  } finally {
+    process.env.SUPABASE_SERVICE_ROLE_KEY = "service-test";
+  }
+});
+
 globalThis.fetch = originalFetch;
 if (failed) {
   console.error(`\n${failed} falha(s).`);
   process.exit(1);
 }
-console.log("\n21 verificações ok, 0 falha(s).");
+console.log("\n22 verificações ok, 0 falha(s).");

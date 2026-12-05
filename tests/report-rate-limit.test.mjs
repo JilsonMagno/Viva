@@ -55,8 +55,13 @@ async function asUser(id) {
   await db.query("select set_config('request.jwt.claims', $1, false)", [JSON.stringify({ sub: id, role: "authenticated" })]);
 }
 
-async function consume() {
-  const result = await db.query("select * from public.viva_consume_report_quota()");
+async function asService() {
+  await db.exec("reset role");
+  await db.exec("set role service_role");
+}
+
+async function consume(id) {
+  const result = await db.query("select * from public.viva_consume_report_quota($1)", [id]);
   return result.rows[0];
 }
 
@@ -83,7 +88,7 @@ await check("1. tabela existe, tem RLS forçado e não expõe conteúdo de relat
   assert(names.join(",") === "bucket,hits,window_start", "a tabela deve guardar apenas contadores");
 });
 
-await check("2. authenticated não lê nem grava a tabela diretamente", async () => {
+await check("2. authenticated não acessa a tabela nem executa a RPC", async () => {
   await asUser(A);
   let readDenied = false;
   try {
@@ -99,6 +104,13 @@ await check("2. authenticated não lê nem grava a tabela diretamente", async ()
     writeDenied = error.code === "42501";
   }
   assert(writeDenied, "insert direto deve ser negado");
+  let executeDenied = false;
+  try {
+    await db.query("select * from public.viva_consume_report_quota($1)", [A]);
+  } catch (error) {
+    executeDenied = error.code === "42501";
+  }
+  assert(executeDenied, "authenticated não deve executar a RPC");
 });
 
 await check("3. anon não executa a RPC", async () => {
@@ -106,7 +118,7 @@ await check("3. anon não executa a RPC", async () => {
   await db.exec("set role anon");
   let denied = false;
   try {
-    await db.query("select * from public.viva_consume_report_quota()");
+    await db.query("select * from public.viva_consume_report_quota($1)", [A]);
   } catch (error) {
     denied = error.code === "42501";
   }
@@ -114,33 +126,32 @@ await check("3. anon não executa a RPC", async () => {
 });
 
 await check("4. cota por usuário: 5 permitidos e o 6º bloqueado", async () => {
-  await asUser(A);
+  await asService();
   for (let i = 1; i <= 5; i += 1) {
-    const row = await consume();
+    const row = await consume(A);
     assert(row.allowed === true, `chamada ${i} deveria ser permitida`);
   }
-  const blocked = await consume();
+  const blocked = await consume(A);
   assert(blocked.allowed === false, "a 6ª chamada deveria ser bloqueada");
   assert(Number(blocked.retry_after) >= 1, "deve informar retry_after");
 });
 
 await check("5. cota de A não bloqueia B", async () => {
-  await asUser(B);
-  const row = await consume();
+  await asService();
+  const row = await consume(B);
   assert(row.allowed === true, "B deve ter cota independente");
 });
 
 await check("6. cota diária: 20 permitidos e o 21º bloqueado", async () => {
-  await asUser(A);
   for (let i = 7; i <= 20; i += 1) {
     await resetMinute(A);
-    await asUser(A);
-    const row = await consume();
+    await asService();
+    const row = await consume(A);
     assert(row.allowed === true, `chamada diária ${i} deveria ser permitida`);
   }
   await resetMinute(A);
-  await asUser(A);
-  const blocked = await consume();
+  await asService();
+  const blocked = await consume(A);
   assert(blocked.allowed === false, "a 21ª chamada diária deveria ser bloqueada");
 });
 
@@ -151,8 +162,8 @@ await check("7. cota global bloqueia novos usuários", async () => {
     values ('global:minute', date_trunc('minute', now()), 100)
     on conflict (bucket) do update set window_start = excluded.window_start, hits = excluded.hits
   `);
-  await asUser(C);
-  const blocked = await consume();
+  await asService();
+  const blocked = await consume(C);
   assert(blocked.allowed === false, "a cota global deve bloquear");
 });
 
@@ -163,8 +174,8 @@ await check("8. linhas antigas são removidas pela própria RPC", async () => {
     values ('old:bucket', now() - interval '3 days', 1)
     on conflict (bucket) do update set window_start = excluded.window_start, hits = excluded.hits
   `);
-  await asUser(B);
-  await consume();
+  await asService();
+  await consume(B);
   await db.exec("reset role");
   const result = await db.query("select count(*)::int as n from public.viva_report_rate_limits where bucket = 'old:bucket'");
   assert(result.rows[0].n === 0, "bucket antigo deve ser removido");

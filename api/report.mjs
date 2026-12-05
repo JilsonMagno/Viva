@@ -2,6 +2,7 @@ export const config = { maxDuration: 15 };
 
 const SUPABASE_URL = process.env.SUPABASE_URL || "https://fmkmrrqseijcgcawqzoj.supabase.co";
 const SUPABASE_KEY = process.env.SUPABASE_ANON_KEY || "sb_publishable__fM5rGKVNvICUJCoAJL6Jg_xZHtp9ES";
+const SUPABASE_SERVICE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
 const TABLE = "viva_reports";
 const MAX_MESSAGE = 8000;
 const MAX_CONTEXT = 24000;
@@ -169,15 +170,22 @@ export default async function handler(req, res) {
     return;
   }
 
+  if (!SUPABASE_SERVICE_KEY) {
+    console.error(JSON.stringify({ event: "viva_report_rate_limit_not_configured" }));
+    json(res, 503, { error: "rate_limit_unavailable" });
+    return;
+  }
+
   // A cota é consumida antes de ler o corpo: payloads inválidos também contam.
+  // A RPC é service_role-only; o user.id vem do JWT já validado acima.
   const quotaRes = await fetch(`${SUPABASE_URL}/rest/v1/rpc/viva_consume_report_quota`, {
     method: "POST",
     headers: {
-      apikey: SUPABASE_KEY,
-      Authorization: `Bearer ${token}`,
+      apikey: SUPABASE_SERVICE_KEY,
+      Authorization: `Bearer ${SUPABASE_SERVICE_KEY}`,
       "Content-Type": "application/json"
     },
-    body: "{}"
+    body: JSON.stringify({ p_user_id: user.id })
   }).catch(() => null);
   if (!quotaRes || !quotaRes.ok) {
     console.error(JSON.stringify({
