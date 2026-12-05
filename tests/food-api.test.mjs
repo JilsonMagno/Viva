@@ -1,7 +1,11 @@
 import fs from "node:fs";
 let failed = 0;
+let passed = 0;
 function check(name, fn) {
-  return Promise.resolve().then(fn).then(() => console.log(`ok  ${name}`)).catch((error) => {
+  return Promise.resolve().then(fn).then(() => {
+    passed += 1;
+    console.log(`ok  ${name}`);
+  }).catch((error) => {
     failed += 1;
     console.error(`FAIL ${name}\n     ${error.message}`);
   });
@@ -23,15 +27,21 @@ function request(body, headers = {}) {
   return { method: "POST", headers: { authorization: "Bearer token", ...headers }, body };
 }
 
+const USER_ID = "11111111-1111-1111-1111-111111111111";
 const calls = [];
 const cacheStore = new Map();
 let saveAuth = null;
 let saveCalls = 0;
 let touchAuth = null;
+let authMode = "ok";
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (url, options = {}) => {
   const target = String(url);
-  if (target.includes("/auth/v1/user")) return { ok: true, json: async () => ({ id: "user-test" }) };
+  if (target.includes("/auth/v1/user")) {
+    if (authMode === "invalid") return { ok: false, status: 401 };
+    if (authMode === "no-id") return { ok: true, json: async () => ({}) };
+    return { ok: true, json: async () => ({ id: USER_ID }) };
+  }
   if (target.includes("/rest/v1/viva_foods?")) {
     const query = new URL(target).searchParams.get("query")?.replace(/^eq\./, "");
     const row = cacheStore.get(query);
@@ -121,6 +131,42 @@ await check("POST sem JWT é recusado", async () => {
   await handler({ method: "POST", headers: {}, body: { name: "esfiha" } }, res);
   assert(res.statusCode === 401, `status ${res.statusCode}`);
   assert(res.body.error === "unauthorized", "erro");
+});
+
+await check("JWT inválido é recusado", async () => {
+  authMode = "invalid";
+  try {
+    const res = response();
+    await handler(request({ name: "esfiha" }), res);
+    assert(res.statusCode === 401, `status ${res.statusCode}`);
+    assert(res.body.error === "unauthorized", "erro");
+  } finally {
+    authMode = "ok";
+  }
+});
+
+await check("resposta de usuário sem id é recusada", async () => {
+  authMode = "no-id";
+  try {
+    const res = response();
+    await handler(request({ name: "esfiha" }), res);
+    assert(res.statusCode === 401, `status ${res.statusCode}`);
+    assert(res.body.error === "unauthorized", "erro");
+  } finally {
+    authMode = "ok";
+  }
+});
+
+await check("limite por usuário responde 429 com Retry-After", async () => {
+  const { default: limitedHandler } = await import("../api/food.mjs?food-rate-test");
+  let last = null;
+  for (let index = 0; index < 21; index += 1) {
+    last = response();
+    await limitedHandler(request({ name: `rate test ${index}` }), last);
+  }
+  assert(last.statusCode === 429, `status ${last.statusCode}`);
+  assert(last.body.error === "rate_limited", "erro");
+  assert(last.headers["retry-after"] === "60", "Retry-After");
 });
 
 await check("nome vazio é recusado", async () => {
@@ -241,4 +287,4 @@ if (failed) {
   console.error(`\n${failed} falha(s).`);
   process.exit(1);
 }
-console.log("\n13 verificações ok, 0 falha(s).");
+  console.log(`\n${passed} verificações ok, 0 falha(s).`);
