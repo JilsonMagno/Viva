@@ -8,7 +8,7 @@ const SUPABASE_KEY = process.env.SUPABASE_ANON_KEY || "sb_publishable__fM5rGKVNv
 const SUPABASE_SERVICE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
 const IP_HASH_SECRET = String(process.env.REPORT_IP_HASH_SECRET || SUPABASE_SERVICE_KEY).trim();
 const ON_VERCEL = process.env.VERCEL === "1";
-const REQUIRE_IP = ON_VERCEL && process.env.VERCEL_ENV === "production";
+const REQUIRE_IP = ON_VERCEL && process.env.VERCEL_ENV !== "preview" && process.env.VERCEL_ENV !== "development";
 const TABLE = "viva_reports";
 const MAX_MESSAGE = 8000;
 const MAX_CONTEXT = 24000;
