@@ -372,15 +372,53 @@ await check("16. service_role grava, atualiza e conta o uso do cache", async () 
 await check("17. RPCs de cache usam SECURITY INVOKER e não ampliam privilégios", async () => {
   await asPostgres();
   const result = await db.query(`
-    select proname, prosecdef
-    from pg_proc
-    where pronamespace = 'public'::regnamespace
-      and proname in ('viva_save_food', 'viva_touch_food')
+    select p.proname, p.prosecdef, p.proconfig, pg_get_userbyid(p.proowner) as owner,
+      has_function_privilege('anon', p.oid, 'EXECUTE') as anon_exec,
+      has_function_privilege('authenticated', p.oid, 'EXECUTE') as auth_exec,
+      has_function_privilege('service_role', p.oid, 'EXECUTE') as service_exec
+    from pg_proc p
+    where p.pronamespace = 'public'::regnamespace
+      and p.proname in ('viva_save_food', 'viva_touch_food')
+    order by p.proname
   `);
   equal(result.rows.length, 2, "as duas RPCs devem existir");
   for (const row of result.rows) {
     equal(row.prosecdef, false, `${row.proname} não deve ser SECURITY DEFINER`);
+    assert(row.owner !== "service_role", `${row.proname} não deve pertencer ao service_role`);
+    assert((row.proconfig || []).some((item) => item.startsWith("search_path=public")), `${row.proname} deve fixar search_path`);
+    equal(row.anon_exec, false, `${row.proname} não deve ser executável por anon`);
+    equal(row.auth_exec, false, `${row.proname} não deve ser executável por authenticated`);
+    equal(row.service_exec, true, `${row.proname} deve ser executável por service_role`);
   }
+
+  const grants = await db.query(`
+    select
+      has_table_privilege('authenticated', 'public.viva_foods', 'SELECT') as auth_select,
+      has_table_privilege('authenticated', 'public.viva_foods', 'INSERT') as auth_insert,
+      has_table_privilege('authenticated', 'public.viva_foods', 'UPDATE') as auth_update,
+      has_table_privilege('authenticated', 'public.viva_foods', 'DELETE') as auth_delete,
+      has_table_privilege('service_role', 'public.viva_foods', 'SELECT') as service_select,
+      has_table_privilege('service_role', 'public.viva_foods', 'INSERT') as service_insert,
+      has_table_privilege('service_role', 'public.viva_foods', 'UPDATE') as service_update,
+      has_table_privilege('service_role', 'public.viva_foods', 'DELETE') as service_delete
+  `);
+  const g = grants.rows[0];
+  equal(g.auth_select, true, "authenticated deve ler o cache");
+  equal(g.auth_insert, false, "authenticated não deve inserir direto");
+  equal(g.auth_update, false, "authenticated não deve atualizar direto");
+  equal(g.auth_delete, false, "authenticated não deve apagar direto");
+  equal(g.service_select, true, "service_role deve ler o cache");
+  equal(g.service_insert, true, "service_role deve inserir pelo RPC");
+  equal(g.service_update, true, "service_role deve atualizar pelo RPC");
+  equal(g.service_delete, false, "service_role não precisa apagar o cache");
+
+  let postgresDenied = false;
+  try {
+    await db.query("select public.viva_touch_food('big mac')");
+  } catch (error) {
+    postgresDenied = error.code === "42501";
+  }
+  assert(postgresDenied, "postgres não deve executar a RPC de escrita sem assumir service_role");
 });
 
 await check("18. RPC apaga somente dados e relatórios do próprio usuário", async () => {

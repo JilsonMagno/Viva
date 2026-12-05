@@ -1,3 +1,4 @@
+import fs from "node:fs";
 let failed = 0;
 function check(name, fn) {
   return Promise.resolve().then(fn).then(() => console.log(`ok  ${name}`)).catch((error) => {
@@ -226,9 +227,18 @@ await check("sem service role, a busca funciona mas não grava no cache", async 
   assert(saveCalls === before, "não deveria gravar no cache sem service role");
 });
 
+await check("nenhuma credencial de serviço aparece nos arquivos do navegador", async () => {
+  const root = new URL("..", import.meta.url);
+  for (const file of ["config.js", "index.html", "app.js", "sw.js"]) {
+    const text = fs.readFileSync(new URL(file, root), "utf8");
+    assert(!text.includes("SUPABASE_SERVICE_ROLE_KEY"), `${file} não deve expor SUPABASE_SERVICE_ROLE_KEY`);
+    assert(!text.includes("SUPABASE_SERVICE_KEY"), `${file} não deve expor SUPABASE_SERVICE_KEY`);
+  }
+});
+
 globalThis.fetch = originalFetch;
 if (failed) {
   console.error(`\n${failed} falha(s).`);
   process.exit(1);
 }
-console.log("\n12 verificações ok, 0 falha(s).");
+console.log("\n13 verificações ok, 0 falha(s).");
