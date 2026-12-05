@@ -36,7 +36,7 @@ Seis abas, iguais às do app original e do protótipo:
 Os IDs internos antigos (`hoje`, `viva`, `diario`) foram mantidos para não quebrar links diretos; os rótulos visíveis são os seis acima.
 
 Testes:
-- `node tests/rls.test.mjs`: 15 verificações da migração e das regras de acesso, em Postgres real (PGlite), incluindo um usuário anônimo.
+- `node tests/rls.test.mjs`: 17 verificações da migração e das regras de acesso, em Postgres real (PGlite), incluindo um usuário anônimo, exclusão atômica e retenção de relatórios.
 - `node tests/foods.test.mjs`: 8 verificações da base de alimentos (83 itens, fonte/referência, plausibilidade, consistência com a referência oficial e aliases sem colisão).
 - `node tests/ai-proxy.test.mjs`: 14 verificações do proxy `/api/ai`, incluindo chave do servidor, chave do usuário, visão OpenAI, Gemini nativo, modelos gratuitos de Groq/OpenRouter, contexto do usuário, pesquisa web, pergunta pessoal sem pesquisa, tarefa de interpretação de refeição sem pesquisa, recusa de foto no Groq, modelo de visão do OpenRouter e fallback quando o modelo volta vazio.
 - `node tests/research.test.mjs`: 18 verificações da limpeza da consulta, do filtro de pesquisa e da relevância das fontes.
@@ -52,7 +52,7 @@ Testes:
 - O app carrega a configuração pública, a sessão do Supabase e, se houver, a configuração da IA. O dashboard renderiza no máximo 30 dias por vez.
 - A foto do prato usa um modelo gratuito com visão e um modelo de reserva; é reduzida no navegador para no máximo 1280 px e JPEG com qualidade ~0,82 antes de sair do dispositivo.
 - A interpretação de refeição usa um modelo gratuito de texto/visão (`google/gemma-4-31b-it:free` no OpenRouter) e cai para `google/gemma-4-26b-a4b-it:free` se o primeiro não devolver JSON válido. O parser local só entra quando a IA está desligada ou falha.
-- O service worker guarda a casca do app; a versão atual é `viva-v2.24.1`.
+- O service worker guarda a casca do app; a versão atual é `viva-v2.24.3`.
 
 ## O que depende da sua conta (não consigo criar por você)
 
@@ -214,11 +214,25 @@ Na aba **Atividades**, o cartão **Compras com orçamento** monta uma cesta para
 - Também funciona pelo assistente: “tenho apenas R$ 150, o que poderia comprar para chegar o mais perto da meta?”.
 - Não requer migração nova.
 
+## Exclusão e retenção
+
+**Apagar todos os dados** (em Perfil) chama a função `viva_delete_my_data`, que apaga em uma transação o diário (`viva_data`) e os relatórios (`viva_reports`) da conta. No navegador, a mesma ação remove a chave de IA, o backup local da última importação e a aba salva. A conta de login continua existindo; para remover o usuário de autenticação, use o painel do Supabase.
+
+Os relatórios de problemas podem conter trechos de saúde. A retenção padrão é de **90 dias**. A função `viva_prune_reports(max_age interval)` só pode ser executada pelo `service_role` e recusa prazos menores que 1 dia. Para limpar manualmente no SQL Editor:
+
+```sql
+select public.viva_prune_reports();
+```
+
+Para automatizar, agende essa chamada com `pg_cron` no Supabase, se a extensão estiver disponível.
+
+Para ativar a exclusão completa e a retenção, aplique a migração `supabase/migrations/20261122220000_data_deletion_retention.sql` **antes** de publicar esta versão. Sem ela, o botão **Apagar todos os dados** falha e não apaga nada.
+
 ## Decisões
 
 - **Banco e login: Supabase.** Uma linha `jsonb` por conta. É simples e suficiente para duas pessoas. Separar em tabelas por tipo de registro fica para a Fase 3.
 - **IA: chave do dono no servidor por padrão; chave própria opcional.** O Vercel guarda `AI_API_KEY`; o navegador nunca recebe essa chave. O app chama `/api/ai`, que valida o JWT do Supabase, aplica limite de 30 perguntas/min por usuário e repassa a pergunta ao provedor. Quem preferir pode salvar a própria chave em Perfil; ela fica no `localStorage` daquele navegador e tem prioridade sobre a chave do servidor. Com a IA ligada, o provedor recebe a pergunta, o contexto de saúde descrito acima e, quando o usuário pede, a foto do prato. Com a pesquisa ligada, a pergunta também vai para Wikipedia/PubMed ou para o Tavily, se configurado. Sem a IA, os dados ficam só no Supabase. Nomes de alimentos fora da tabela são enviados ao Open Food Facts para consulta; os valores ficam no seu diário no Supabase.
-- **Dados de saúde (LGPD):** cada conta vê só os próprios dados. O app tem exportação e exclusão. O texto de consentimento deve passar por revisão jurídica antes de o app ser usado por mais pessoas.
+- **Dados de saúde (LGPD):** cada conta vê só os próprios dados. O app tem exportação e exclusão do diário, dos relatórios e dos dados locais. O texto de consentimento deve passar por revisão jurídica antes de o app ser usado por mais pessoas.
 - **Fora desta versão:** lembretes, compartilhamento entre contas e exclusão da conta de login (o app apaga os dados, mas o usuário de autenticação continua existindo no Supabase).
 
 ## IA: chave do dono ou chave própria
