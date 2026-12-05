@@ -36,6 +36,8 @@ const IP_HASH = createHmac("sha256", "ip-secret").update("203.0.113.10").digest(
 
 let insertMode = "ok";
 let inserted = null;
+let insertAuth = "";
+let insertApikey = "";
 let quotaMode = "ok";
 let quotaCalls = 0;
 let quotaAuth = "";
@@ -66,6 +68,8 @@ globalThis.fetch = async (url, options = {}) => {
   }
   if (target.includes("/rest/v1/viva_reports")) {
     inserted = JSON.parse(options.body);
+    insertAuth = options.headers.Authorization;
+    insertApikey = options.headers.apikey;
     return insertMode === "ok" ? { ok: true } : { ok: false, status: 500 };
   }
   return { ok: false, status: 404 };
@@ -204,6 +208,8 @@ await check("relatório válido é gravado com o usuário do JWT", async () => {
   }), res);
   assert(res.statusCode === 200, `status ${res.statusCode}`);
   assert(res.body.stored === true, "stored");
+  assert(insertAuth === "Bearer service-test", "a gravação deve usar a credencial de servidor");
+  assert(insertApikey === "service-test", "apikey da gravação deve ser a credencial de servidor");
   assert(inserted.user_id === "user-test", "user_id");
   assert(inserted.app_version === "2.15.7", "versão");
   assert(inserted.message === "2 fatias de queijo", "mensagem");
