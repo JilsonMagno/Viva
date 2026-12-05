@@ -38,7 +38,7 @@ Os IDs internos antigos (`hoje`, `viva`, `diario`) foram mantidos para não queb
 Testes:
 - `node tests/rls.test.mjs`: 22 verificações da migração e das regras de acesso, em Postgres real (PGlite), incluindo usuário anônimo, cache global somente por RPC de servidor, isolamento de relatórios, exclusão atômica e retenção.
 - `node tests/migrations.test.mjs`: verifica banco vazio, ordem, idempotência, dependências e tabela de relatórios preexistente em PGlite.
-- `node tests/report-rate-limit.test.mjs`: 13 verificações da tabela e da RPC de cota em Postgres real (PGlite): isolamento da tabela, negação para anon/authenticated, 5/min e 20/dia por usuário, 10/min e 50/dia por IP, cota global, virada de janela, hash inválido, limpeza de linhas antigas e concorrência serializada pelo PGlite.
+- `node tests/report-rate-limit.test.mjs`: 15 verificações da tabela e da RPC de cota em Postgres real (PGlite): isolamento da tabela, negação para anon/authenticated, 5/10 min e 20/dia por usuário, 10/min e 50/dia por IP, cota global atômica, virada de janela, hash inválido, limpeza de linhas antigas, 1.000 chamadas bloqueadas por IP sem consumir a cota global e concorrência serializada pelo PGlite.
 - `node tests/foods.test.mjs`: 8 verificações da base de alimentos (83 itens, fonte/referência, plausibilidade, consistência com a referência oficial e aliases sem colisão).
 - `node tests/ai-proxy.test.mjs`: 14 verificações do proxy `/api/ai`, incluindo chave do servidor, chave do usuário, visão OpenAI, Gemini nativo, modelos gratuitos de Groq/OpenRouter, contexto do usuário, pesquisa web, pergunta pessoal sem pesquisa, tarefa de interpretação de refeição sem pesquisa, recusa de foto no Groq, modelo de visão do OpenRouter e fallback quando o modelo volta vazio.
 - `node tests/research.test.mjs`: 18 verificações da limpeza da consulta, do filtro de pesquisa e da relevância das fontes.
@@ -300,7 +300,7 @@ O endpoint `/api/report` limita o corpo a 64 KB, a mensagem a 8.000 caracteres e
 
 A interface mostra o relatório antes do envio. O payload padrão não inclui nome, e-mail, peso, altura, alimentos detalhados nem histórico da conversa: envia a pergunta, a resposta, a tela, a versão, totais do dia e rótulos/contagem de refeições.
 
-O rate limit é aplicado no servidor antes de ler o corpo: **5 relatórios por 10 minutos e 20 por dia por usuário**, **10 por minuto e 50 por dia por IP** e **100 por minuto no total**. Os contadores ficam em `public.viva_report_rate_limits` e são consumidos atomicamente pela RPC `public.viva_consume_report_quota(p_user_id, p_ip_hash)`. A tabela e a RPC são restritas ao `service_role`; o endpoint valida o JWT, usa `SUPABASE_SERVICE_ROLE_KEY` somente no servidor e passa o `user.id` verificado. `anon` e `authenticated` não podem chamar a RPC diretamente.
+O rate limit é aplicado no servidor antes de ler o corpo: **5 relatórios por 10 minutos (janela fixa de 10 minutos, alinhada ao relógio) e 20 por dia por usuário**, **10 por minuto e 50 por dia por IP** e **100 por minuto no total**. Chamadas bloqueadas por usuário ou IP não consomem a cota global; o incremento global é condicional e atômico. Os contadores ficam em `public.viva_report_rate_limits` e são consumidos atomicamente pela RPC `public.viva_consume_report_quota(p_user_id, p_ip_hash)`. A tabela e a RPC são restritas ao `service_role`; o endpoint valida o JWT, usa `SUPABASE_SERVICE_ROLE_KEY` somente no servidor e passa o `user.id` verificado. `anon` e `authenticated` não podem chamar a RPC diretamente.
 
 O IP vem somente de `x-vercel-forwarded-for`, quando a função roda na Vercel (`VERCEL=1`). A Vercel documenta que sobrescreve `X-Forwarded-For` para evitar spoofing; por isso `x-forwarded-for` e `x-real-ip` são ignorados no código. O valor precisa ser um único IPv4 ou IPv6 válido; na Vercel de produção (ou quando `VERCEL_ENV` não é `preview`/`development`), sem IP válido o endpoint responde **503** e não grava. O IP é transformado em HMAC-SHA256 com `REPORT_IP_HASH_SECRET` (fallback: `SUPABASE_SERVICE_ROLE_KEY`); somente o hash hexadecimal é enviado e armazenado. O IP em texto puro não é gravado nem logado.
 
@@ -310,6 +310,7 @@ Limitações conhecidas:
 
 - NAT e operadoras móveis compartilham IP; o limite por IP pode afetar vários usuários legítimos. O limite é 10/min e 50/dia por IP.
 - IPv6 pode ser rotacionado pelo cliente; o hash usa o endereço completo, sem normalização para /64.
+- A janela de 10 minutos por usuário é fixa: pode haver uma rajada de até 5 chamadas antes da virada e 5 depois. O limite não é uma janela deslizante.
 - Vários IPs e várias contas ainda podem consumir a cota global de 100/min. Isso limita o dano total, mas **não é proteção completa contra abuso distribuído** (DDoS/botnet). Não foi contratado WAF ou Bot Management pago.
 - Com CDN/proxy na frente da Vercel, `x-vercel-forwarded-for` pode ser o IP do proxy; a configuração suportada é a Vercel como borda.
 - Fora da Vercel, ou em preview/dev sem o header, o limite por IP fica desativado; permanecem os limites por usuário e global. O deploy de produção do projeto é Vercel e exige o header.

@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { randomUUID } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 
 let passed = 0;
@@ -30,6 +31,7 @@ const IP1 = "a".repeat(64);
 const IP2 = "b".repeat(64);
 const IP3 = "c".repeat(64);
 const IP4 = "d".repeat(64);
+const IP5 = "e".repeat(64);
 
 const db = new PGlite();
 const migrations = fs.readdirSync("supabase/migrations")
@@ -73,11 +75,11 @@ async function consume(id, ipHash = null) {
   return result.rows[0];
 }
 
-async function resetMinute(id) {
+async function resetTenMinute(id) {
   await db.exec("reset role");
   await db.query(
-    "update public.viva_report_rate_limits set window_start = now() - interval '2 minutes' where bucket = $1",
-    [`user:${id}:minute`]
+    "update public.viva_report_rate_limits set window_start = now() - interval '1 day' where bucket = $1",
+    [`user:${id}:10m`]
   );
 }
 
@@ -85,7 +87,7 @@ async function resetUserWindows(id) {
   await db.exec("reset role");
   await db.query(
     "update public.viva_report_rate_limits set window_start = now() - interval '1 day' where bucket in ($1, $2)",
-    [`user:${id}:minute`, `user:${id}:day`]
+    [`user:${id}:10m`, `user:${id}:day`]
   );
 }
 
@@ -102,6 +104,12 @@ async function resetGlobalMinute() {
   await db.query(
     "update public.viva_report_rate_limits set window_start = now() - interval '2 minutes' where bucket = 'global:minute'"
   );
+}
+
+async function globalHits() {
+  await db.exec("reset role");
+  const result = await db.query("select hits from public.viva_report_rate_limits where bucket = 'global:minute'");
+  return result.rows[0]?.hits ?? 0;
 }
 
 await check("1. tabela existe, tem RLS forçado e não expõe conteúdo de relatório", async () => {
@@ -175,12 +183,12 @@ await check("5. cota de A não bloqueia B", async () => {
 
 await check("6. cota diária: 20 permitidos e o 21º bloqueado", async () => {
   for (let i = 7; i <= 20; i += 1) {
-    await resetMinute(A);
+    await resetTenMinute(A);
     await asService();
     const row = await consume(A);
     assert(row.allowed === true, `chamada diária ${i} deveria ser permitida`);
   }
-  await resetMinute(A);
+  await resetTenMinute(A);
   await asService();
   const blocked = await consume(A);
   assert(blocked.allowed === false, "a 21ª chamada diária deveria ser bloqueada");
@@ -225,12 +233,14 @@ await check("9. cota por IP: 10 permitidos, 11º bloqueado e virada de minuto li
   await asService();
   const blocked = await consume(D, IP1);
   assert(blocked.allowed === false, "a 11ª chamada do mesmo IP deveria ser bloqueada");
+  assert(await globalHits() === 10, "chamada bloqueada por IP não pode consumir a cota global");
 
   await resetUserWindows(D);
   await resetIpMinute(IP1);
   await asService();
   const afterRollover = await consume(D, IP1);
   assert(afterRollover.allowed === true, "a virada do minuto deve liberar o IP");
+  assert(await globalHits() === 11, "chamada liberada deve consumir exatamente uma cota global");
 });
 
 await check("10. cota diária por IP: 50 permitidos e o 51º bloqueado", async () => {
@@ -246,6 +256,7 @@ await check("10. cota diária por IP: 50 permitidos e o 51º bloqueado", async (
   await asService();
   const blocked = await consume(E, IP2);
   assert(blocked.allowed === false, "a 51ª chamada diária do mesmo IP deveria ser bloqueada");
+  assert(await globalHits() === 61, "chamadas bloqueadas por IP não podem consumir a cota global");
 });
 
 await check("11. cota de um IP não bloqueia outro IP", async () => {
@@ -272,6 +283,42 @@ await check("13. concorrência: 12 chamadas simultâneas não passam de 5 por us
   const rows = await Promise.all(Array.from({ length: 12 }, () => consume(F, IP4)));
   const allowed = rows.filter((row) => row.allowed === true).length;
   assert(allowed === 5, `permitidas ${allowed}`);
+  assert(await globalHits() === 67, "apenas as 5 chamadas permitidas devem consumir a cota global");
+});
+
+await check("14. mil chamadas bloqueadas por IP não consomem a cota global", async () => {
+  await resetGlobalMinute();
+  let allowed = 0;
+  for (let i = 0; i < 1000; i += 1) {
+    await resetUserWindows(D);
+    await asService();
+    const row = await consume(D, IP5);
+    if (row.allowed === true) allowed += 1;
+  }
+  assert(allowed === 10, `permitidas ${allowed}`);
+  assert(await globalHits() === 10, "somente as 10 primeiras chamadas podem consumir a cota global");
+});
+
+await check("15. cota global é atômica, para em 100 e reinicia na virada", async () => {
+  await resetGlobalMinute();
+  await asService();
+  const users = Array.from({ length: 120 }, () => randomUUID());
+  const ips = Array.from({ length: 120 }, (_, i) => i.toString(16).padStart(64, "0"));
+  const rows = await Promise.all(users.map((id, i) => consume(id, ips[i])));
+  const allowed = rows.filter((row) => row.allowed === true).length;
+  assert(allowed === 100, `permitidas ${allowed}`);
+  assert(await globalHits() === 100, "a cota global deve parar em 100");
+
+  await asService();
+  const extra = await consume(randomUUID(), "f".repeat(64));
+  assert(extra.allowed === false, "a 101ª chamada deve ser bloqueada");
+  assert(await globalHits() === 100, "a chamada bloqueada não pode incrementar a cota global");
+
+  await resetGlobalMinute();
+  await asService();
+  const afterRollover = await consume(randomUUID(), "1".repeat(64));
+  assert(afterRollover.allowed === true, "a virada do minuto deve liberar a cota global");
+  assert(await globalHits() === 1, "a nova janela deve começar em 1");
 });
 
 await db.close();
