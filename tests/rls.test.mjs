@@ -433,20 +433,17 @@ await check("18. usuário não lê relatórios, nem os próprios", async () => {
   equal(visible.rows[0].n, 1, "service_role deve ler os relatórios");
 });
 
-await check("19. usuário só insere relatório para si", async () => {
+await check("19. usuário não insere relatório direto; a API usa service_role", async () => {
   await asPostgres();
   await db.query("delete from public.viva_reports");
   await asUser(A);
-  const own = await db.query("insert into public.viva_reports (user_id, message) values ($1, 'meu relatório')", [A]);
-  equal(own.affectedRows, 1, "insert do próprio relatório deve funcionar");
-
   let denied = false;
   try {
-    await db.query("insert into public.viva_reports (user_id, message) values ($1, 'relatório alheio')", [B]);
+    await db.query("insert into public.viva_reports (user_id, message) values ($1, 'meu relatório')", [A]);
   } catch (error) {
     denied = error.code === "42501";
   }
-  assert(denied, "insert para outro usuário deve ser negado");
+  assert(denied, "authenticated não deve inserir direto e contornar a cota");
 
   await asAnon();
   denied = false;
@@ -457,12 +454,16 @@ await check("19. usuário só insere relatório para si", async () => {
   }
   assert(denied, "anon não deve inserir relatório");
 
+  await asService();
+  const inserted = await db.query("insert into public.viva_reports (user_id, message) values ($1, 'via API')", [A]);
+  equal(inserted.affectedRows, 1, "service_role deve inserir em nome do usuário verificado pela API");
+
   await asPostgres();
   const remaining = await db.query("select count(*)::int as n from public.viva_reports");
-  equal(remaining.rows[0].n, 1, "apenas o relatório do próprio usuário deve existir");
+  equal(remaining.rows[0].n, 1, "apenas o relatório inserido pela API deve existir");
 });
 
-await check("20. service_role lê e apaga relatórios, sem escrita desnecessária", async () => {
+await check("20. service_role lê, insere e apaga relatórios; sem update desnecessário", async () => {
   await asPostgres();
   const privileges = await db.query(`
     select
@@ -473,7 +474,7 @@ await check("20. service_role lê e apaga relatórios, sem escrita desnecessári
   `);
   const p = privileges.rows[0];
   equal(p.can_select, true, "service_role deve ler relatórios");
-  equal(p.can_insert, false, "service_role não deve inserir relatórios");
+  equal(p.can_insert, true, "service_role deve inserir pela API");
   equal(p.can_update, false, "service_role não deve atualizar relatórios");
   equal(p.can_delete, true, "service_role deve apagar relatórios");
   await asService();
