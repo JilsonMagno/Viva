@@ -74,6 +74,8 @@ const state = {
   foodCalls: 0,
   foodQueries: [],
   reports: [],
+  reportRows: [],
+  reportDeletes: [],
   authorizeMode: "redirect",
   passwords: new Map(),
   emailConfirm: false,
@@ -111,6 +113,8 @@ function reset() {
   state.foodCalls = 0;
   state.foodQueries = [];
   state.reports = [];
+  state.reportRows = [];
+  state.reportDeletes = [];
   state.authorizeMode = "redirect";
   for (const id of [...USERS.keys()]) {
     if (id !== USER_A.id && id !== USER_B.id) USERS.delete(id);
@@ -309,6 +313,19 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (pathname === "/__test/seed-report" && req.method === "POST") {
+    const body = (await readJson(req)) || {};
+    const target = body.user === "B" ? USER_B : USER_A;
+    state.reportRows.push({
+      id: state.reportRows.length + 1,
+      user_id: target.id,
+      message: String(body.message || "relatório de teste"),
+      created_at: new Date().toISOString()
+    });
+    json(res, { ok: true });
+    return;
+  }
+
   if (pathname === "/__test/session" && req.method === "GET") {
     const target = url.searchParams.get("user") === "B" ? USER_B : USER_A;
     json(res, clientSession(target));
@@ -335,6 +352,8 @@ const server = http.createServer(async (req, res) => {
       foodCalls: state.foodCalls,
       foodQueries: state.foodQueries,
       reports: state.reports,
+      reportRows: state.reportRows,
+      reportDeletes: state.reportDeletes,
       recoveries: state.recoveries,
       emailUsers: [...USERS.values()].filter((user) => user.email).map((user) => user.email),
       tokens: [...state.tokens.keys()],
@@ -523,6 +542,26 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     json(res, { message: "method not allowed" }, 405);
+    return;
+  }
+
+  if (pathname === "/sb/rest/v1/rpc/viva_delete_my_data") {
+    const userId = authUserId(req);
+    if (!userId) {
+      json(res, { message: "JWT expired or missing" }, 401);
+      return;
+    }
+    if (req.method !== "POST") {
+      json(res, { message: "method not allowed" }, 405);
+      return;
+    }
+    state.rows.delete(userId);
+    const before = state.reportRows.length;
+    state.reportRows = state.reportRows.filter((row) => row.user_id !== userId);
+    state.reportDeletes.push({ userId, removed: before - state.reportRows.length });
+    state.requests.push({ type: "delete", userId });
+    res.writeHead(204, { "Cache-Control": "no-store" });
+    res.end();
     return;
   }
 
