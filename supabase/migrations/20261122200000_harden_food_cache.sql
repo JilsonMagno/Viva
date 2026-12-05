@@ -100,8 +100,13 @@ $$;
 
 grant usage on schema public to service_role;
 
+-- Privilégios mínimos: o cache é público para leitura autenticada e só o
+-- backend escreve. Revogar antes de conceder remove grants padrão amplos.
+revoke all on table public.viva_foods from anon, authenticated, service_role;
+grant select on table public.viva_foods to authenticated;
+grant select, insert, update on table public.viva_foods to service_role;
+
 revoke all on function public.viva_save_food(text, jsonb, boolean, text, text) from public, anon, authenticated;
 revoke all on function public.viva_touch_food(text) from public, anon, authenticated;
 grant execute on function public.viva_save_food(text, jsonb, boolean, text, text) to service_role;
 grant execute on function public.viva_touch_food(text) to service_role;
-grant select, insert, update on table public.viva_foods to service_role;
