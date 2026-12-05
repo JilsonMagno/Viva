@@ -3,6 +3,15 @@
 -- As funções usam SECURITY INVOKER: o privilégio de escrita vem do service_role,
 -- não de um owner poderoso, reduzindo o risco de escalada.
 
+do $$
+begin
+  if to_regclass('public.viva_foods') is null then
+    raise exception 'viva_foods missing: apply 20261122150000_food_cache.sql first'
+      using errcode = '42P01';
+  end if;
+end;
+$$;
+
 create or replace function public.viva_save_food(
   p_query text,
   p_food jsonb,
