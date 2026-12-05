@@ -2011,6 +2011,10 @@
           sessionLost();
           return "Sua sessão expirou. Entre de novo.";
         }
+        if (dirty) {
+          const saved = await saveNow();
+          if (!saved) return "Não consegui confirmar seu consentimento de IA. Tente de novo.";
+        }
         const provider = config.provider || "openai";
         const model = config.model || "";
         const payload = {
@@ -2034,6 +2038,14 @@
           if (data?.error === "provider_error") return "A IA do app foi recusada. Tente de novo em instantes.";
           sessionLost();
           return "Sua sessão expirou. Entre de novo.";
+        }
+        if (res.status === 403 && data?.error === "ai_consent_required") {
+          state.profile.aiEnabled = false;
+          state.profile.aiChoice = "off";
+          queueSave();
+          renderChat();
+          renderAISettings();
+          return "A IA está desligada nesta conta. Ligue em Perfil para usar.";
         }
         if (res.status === 503 && data?.error === "ai_not_configured") {
           return "A IA do app ainda não foi configurada. Enquanto isso, posso responder sobre proteína, calorias, água e sugestão de jantar.";

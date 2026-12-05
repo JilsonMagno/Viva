@@ -34,13 +34,29 @@ function request(body, headers = {}) {
   return { method: "POST", headers: { authorization: "Bearer token", ...headers }, body };
 }
 
+const USER_ID = "11111111-1111-1111-1111-111111111111";
 const calls = [];
+const consentRequests = [];
 const emptyVisionModels = new Set();
+let authMode = "ok";
+let consentMode = "enabled";
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (url, options = {}) => {
   const target = String(url);
   if (target.includes("/auth/v1/user")) {
-    return { ok: true, json: async () => ({ id: "user-test" }) };
+    if (authMode === "invalid") return { ok: false, status: 401, json: async () => ({}) };
+    if (authMode === "no-id") return { ok: true, json: async () => ({}) };
+    return { ok: true, json: async () => ({ id: USER_ID }) };
+  }
+  if (target.includes("/rest/v1/viva_data?")) {
+    consentRequests.push({ url: target, options });
+    if (consentMode === "error") return { ok: false, status: 503 };
+    if (consentMode === "unauthorized") return { ok: false, status: 401 };
+    if (consentMode === "missing") return { ok: true, json: async () => [] };
+    if (consentMode === "malformed") return { ok: true, json: async () => [{ data: { profile: "x" } }] };
+    if (consentMode === "off") return { ok: true, json: async () => [{ data: { profile: { aiEnabled: false, aiChoice: "off" } } }] };
+    if (consentMode === "inconsistent") return { ok: true, json: async () => [{ data: { profile: { aiEnabled: true, aiChoice: "off" } } }] };
+    return { ok: true, json: async () => [{ data: { profile: { aiEnabled: true, aiChoice: "on" } } }] };
   }
   calls.push({ url: target, options, body: options.body ? JSON.parse(options.body) : null });
   if (target.includes("pt.wikipedia.org/w/api.php")) {
@@ -105,6 +121,141 @@ await check("POST sem JWT é recusado", async () => {
   await handler({ method: "POST", headers: {}, body: { question: "oi" } }, res);
   assert(res.statusCode === 401, `status ${res.statusCode}`);
   assert(res.body.error === "unauthorized", "erro");
+});
+
+await check("JWT inválido é recusado antes de consultar consentimento", async () => {
+  authMode = "invalid";
+  consentRequests.length = 0;
+  calls.length = 0;
+  try {
+    const res = response();
+    await handler(request({ question: "oi" }), res);
+    assert(res.statusCode === 401, `status ${res.statusCode}`);
+    assert(res.body.error === "unauthorized", "erro");
+    assert(consentRequests.length === 0, "não deveria consultar consentimento");
+    assert(calls.length === 0, "não deveria chamar provedor");
+  } finally {
+    authMode = "ok";
+  }
+});
+
+await check("resposta de usuário sem id é recusada", async () => {
+  authMode = "no-id";
+  try {
+    const res = response();
+    await handler(request({ question: "oi" }), res);
+    assert(res.statusCode === 401, `status ${res.statusCode}`);
+    assert(res.body.error === "unauthorized", "erro");
+  } finally {
+    authMode = "ok";
+  }
+});
+
+await check("consentimento ativo é lido do próprio perfil e permite a chamada", async () => {
+  consentRequests.length = 0;
+  calls.length = 0;
+  const res = response();
+  await handler(request({ question: "oi", user_id: "outro-usuario", apiKey: "sk-user" }), res);
+  assert(res.statusCode === 200, `status ${res.statusCode}: ${JSON.stringify(res.body)}`);
+  assert(consentRequests.length === 1, "deve consultar o consentimento uma vez");
+  assert(consentRequests[0].url.includes(`user_id=eq.${USER_ID}`), "deve consultar o usuário do JWT");
+  assert(!consentRequests[0].url.includes("outro-usuario"), "não deve aceitar user_id do corpo");
+  assert(consentRequests[0].options.headers.Authorization === "Bearer token", "deve usar o JWT do usuário");
+  assert(calls.length === 1, "deve chamar o provedor");
+});
+
+await check("consentimento desativado bloqueia chamada direta sem enviar payload", async () => {
+  consentMode = "off";
+  calls.length = 0;
+  try {
+    const res = response();
+    await handler(request({ question: "dado sensível", aiEnabled: true, apiKey: "sk-user", image }), res);
+    assert(res.statusCode === 403, `status ${res.statusCode}`);
+    assert(res.body.error === "ai_consent_required", "erro");
+    assert(calls.length === 0, "não deveria chamar o provedor");
+  } finally {
+    consentMode = "enabled";
+  }
+});
+
+await check("sem consentimento registrado a chamada é bloqueada", async () => {
+  consentMode = "missing";
+  calls.length = 0;
+  try {
+    const res = response();
+    await handler(request({ question: "oi" }), res);
+    assert(res.statusCode === 403, `status ${res.statusCode}`);
+    assert(res.body.error === "ai_consent_required", "erro");
+    assert(calls.length === 0, "não deveria chamar o provedor");
+  } finally {
+    consentMode = "enabled";
+  }
+});
+
+await check("consentimento malformado ou inconsistente é tratado como desligado", async () => {
+  for (const mode of ["malformed", "inconsistent"]) {
+    consentMode = mode;
+    calls.length = 0;
+    try {
+      const res = response();
+      await handler(request({ question: "oi" }), res);
+      assert(res.statusCode === 403, `status ${res.statusCode} para ${mode}`);
+      assert(res.body.error === "ai_consent_required", `erro para ${mode}`);
+      assert(calls.length === 0, "não deveria chamar o provedor");
+    } finally {
+      consentMode = "enabled";
+    }
+  }
+});
+
+await check("falha ao consultar consentimento falha fechado", async () => {
+  consentMode = "error";
+  calls.length = 0;
+  try {
+    const res = response();
+    await handler(request({ question: "oi" }), res);
+    assert(res.statusCode === 503, `status ${res.statusCode}`);
+    assert(res.body.error === "consent_unavailable", "erro");
+    assert(calls.length === 0, "não deveria chamar o provedor");
+  } finally {
+    consentMode = "enabled";
+  }
+});
+
+await check("consentimento revogado bloqueia as chamadas seguintes", async () => {
+  consentMode = "enabled";
+  calls.length = 0;
+  const first = response();
+  await handler(request({ question: "primeira", apiKey: "sk-user" }), first);
+  assert(first.statusCode === 200, `primeira ${first.statusCode}: ${JSON.stringify(first.body)}`);
+  assert(calls.length === 1, "primeira deve chamar o provedor");
+  consentMode = "off";
+  try {
+    const second = response();
+    await handler(request({ question: "segunda", apiKey: "sk-user" }), second);
+    assert(second.statusCode === 403, `segunda ${second.statusCode}`);
+    assert(calls.length === 1, "revogação não deve chamar o provedor");
+  } finally {
+    consentMode = "enabled";
+  }
+});
+
+await check("foto e tarefa de refeição também exigem consentimento", async () => {
+  consentMode = "off";
+  calls.length = 0;
+  try {
+    for (const body of [
+      { question: "analise", image, apiKey: "sk-user" },
+      { question: "2 ovos", task: "meal", apiKey: "sk-user" }
+    ]) {
+      const res = response();
+      await handler(request(body), res);
+      assert(res.statusCode === 403, `status ${res.statusCode}`);
+      assert(calls.length === 0, "não deveria chamar o provedor");
+    }
+  } finally {
+    consentMode = "enabled";
+  }
 });
 
 await check("foto com chave OpenAI usa visão e envia imagem", async () => {
