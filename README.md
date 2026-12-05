@@ -214,6 +214,20 @@ Na aba **Atividades**, o cartão **Compras com orçamento** monta uma cesta para
 - Também funciona pelo assistente: “tenho apenas R$ 150, o que poderia comprar para chegar o mais perto da meta?”.
 - Não requer migração nova.
 
+## Exclusão e retenção
+
+**Apagar todos os dados** (em Perfil) chama a função `viva_delete_my_data`, que apaga em uma transação o diário (`viva_data`) e os relatórios (`viva_reports`) da conta. No navegador, a mesma ação remove a chave de IA, o backup local da última importação e a aba salva. A conta de login continua existindo; para remover o usuário de autenticação, use o painel do Supabase.
+
+Os relatórios de problemas podem conter trechos de saúde. A retenção padrão é de **90 dias**. A função `viva_prune_reports(max_age interval)` só pode ser executada pelo `service_role` e recusa prazos menores que 1 dia. Para limpar manualmente no SQL Editor:
+
+```sql
+select public.viva_prune_reports();
+```
+
+Para automatizar, agende essa chamada com `pg_cron` no Supabase, se a extensão estiver disponível.
+
+Para ativar a exclusão completa e a retenção, aplique a migração `supabase/migrations/20261122220000_data_deletion_retention.sql` **antes** de publicar esta versão. Sem ela, o botão **Apagar todos os dados** falha e não apaga nada.
+
 ## Decisões
 
 - **Banco e login: Supabase.** Uma linha `jsonb` por conta. É simples e suficiente para duas pessoas. Separar em tabelas por tipo de registro fica para a Fase 3.
