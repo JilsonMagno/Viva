@@ -417,12 +417,13 @@ await check("17. RPCs de cache usam SECURITY INVOKER e não ampliam privilégios
   equal(g.service_delete, false, "service_role não precisa apagar o cache");
 
   let postgresDenied = false;
+  await db.query("select set_config('request.jwt.claims', $1, false)", [JSON.stringify({ role: "service_role" })]);
   try {
     await db.query("select public.viva_touch_food('big mac')");
   } catch (error) {
     postgresDenied = error.code === "42501";
   }
-  assert(postgresDenied, "postgres não deve executar a RPC de escrita sem assumir service_role");
+  assert(postgresDenied, "claim de service_role não basta: current_user também precisa ser service_role");
 });
 
 await check("18. RPC apaga somente dados e relatórios do próprio usuário", async () => {
