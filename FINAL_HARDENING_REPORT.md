@@ -54,8 +54,9 @@ Em `api/ai.mjs`:
 - A chamada é bloqueada com 403 `ai_consent_required` quando:
   - não existe linha;
   - `profile.aiEnabled` não é `true`;
-  - `profile.aiChoice` é `"off"`;
-  - o perfil está malformado.
+  - `profile.aiChoice` é `"off"` ou um valor desconhecido/nulo;
+  - o perfil está ausente ou malformado.
+- São aceitos apenas `aiEnabled: true` com `aiChoice` `"on"`, `"auto"` legado ou ausente (perfil legado migrado). O corpo não altera esse resultado.
 - Falha na consulta de consentimento retorna 503 `consent_unavailable`, sem chamar o provedor.
 - A consulta acontece antes de ler o corpo, antes da pesquisa web e antes de qualquer chamada ao provedor.
 - O 429 agora inclui `Retry-After: 60`.
