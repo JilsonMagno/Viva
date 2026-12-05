@@ -1,5 +1,15 @@
 -- Relatórios de problemas: estrutura mínima, RLS, limites e retenção.
--- A migration é autossuficiente porque a tabela pode não existir no banco.
+-- A tabela de relatórios pode não existir; ela é criada abaixo. A tabela
+-- viva_data é uma dependência explícita da migration inicial.
+
+do $$
+begin
+  if to_regclass('public.viva_data') is null then
+    raise exception 'viva_data missing: apply 20261122090000_init.sql first'
+      using errcode = '42P01';
+  end if;
+end;
+$$;
 
 create table if not exists public.viva_reports (
   id bigint generated always as identity primary key,
@@ -27,7 +37,10 @@ alter table public.viva_reports force row level security;
 revoke all on table public.viva_reports from anon;
 revoke all on table public.viva_reports from authenticated;
 grant insert on table public.viva_reports to authenticated;
-grant select, insert, update, delete on table public.viva_reports to service_role;
+
+-- O service_role só precisa ler e apagar para suporte e retenção.
+revoke all on table public.viva_reports from service_role;
+grant select, delete on table public.viva_reports to service_role;
 
 drop policy if exists viva_reports_insert_own on public.viva_reports;
 create policy viva_reports_insert_own on public.viva_reports
@@ -82,8 +95,8 @@ alter function public.viva_delete_my_data() owner to service_role;
 revoke all on function public.viva_delete_my_data() from public;
 revoke all on function public.viva_delete_my_data() from anon;
 grant execute on function public.viva_delete_my_data() to authenticated;
+revoke all on table public.viva_data from service_role;
 grant select, delete on table public.viva_data to service_role;
-grant select, delete on table public.viva_reports to service_role;
 
 -- Retenção de relatórios: 90 dias por padrão, executada pelo service_role.
 create or replace function public.viva_prune_reports(max_age interval default interval '90 days')

@@ -541,7 +541,20 @@ await check("21. usuário só insere relatório para si", async () => {
   equal(remaining.rows[0].n, 1, "apenas o relatório do próprio usuário deve existir");
 });
 
-await check("22. service_role lê e apaga relatórios", async () => {
+await check("22. service_role lê e apaga relatórios, sem escrita desnecessária", async () => {
+  await asPostgres();
+  const privileges = await db.query(`
+    select
+      has_table_privilege('service_role', 'public.viva_reports', 'SELECT') as can_select,
+      has_table_privilege('service_role', 'public.viva_reports', 'INSERT') as can_insert,
+      has_table_privilege('service_role', 'public.viva_reports', 'UPDATE') as can_update,
+      has_table_privilege('service_role', 'public.viva_reports', 'DELETE') as can_delete
+  `);
+  const p = privileges.rows[0];
+  equal(p.can_select, true, "service_role deve ler relatórios");
+  equal(p.can_insert, false, "service_role não deve inserir relatórios");
+  equal(p.can_update, false, "service_role não deve atualizar relatórios");
+  equal(p.can_delete, true, "service_role deve apagar relatórios");
   await asService();
   const before = await db.query("select count(*)::int as n from public.viva_reports");
   equal(before.rows[0].n, 1, "service_role deve ler o relatório");
