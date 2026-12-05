@@ -135,6 +135,15 @@ function rateLimited(userId) {
 // A fonte de verdade do consentimento é o próprio perfil salvo em viva_data.
 // A consulta usa o JWT do usuário e a RLS de viva_data; o corpo da requisição
 // nunca é aceito como prova de autorização.
+// Perfis antigos sem aiChoice são aceitos apenas com aiEnabled === true.
+// "auto" é legado; valores desconhecidos são tratados como perfil malformado.
+function aiConsentAllowed(profile) {
+  if (!profile || typeof profile !== "object" || Array.isArray(profile)) return false;
+  if (profile.aiEnabled !== true) return false;
+  if (!Object.prototype.hasOwnProperty.call(profile, "aiChoice")) return true;
+  return profile.aiChoice === "on" || profile.aiChoice === "auto";
+}
+
 async function readAIConsent(userId, auth) {
   try {
     const url = `${SUPABASE_URL}/rest/v1/viva_data?select=data&user_id=eq.${encodeURIComponent(userId)}&limit=1`;
@@ -149,11 +158,7 @@ async function readAIConsent(userId, auth) {
     if (!Array.isArray(rows) || rows.length !== 1) {
       return { ok: true, allowed: false };
     }
-    const profile = rows[0]?.data?.profile;
-    return {
-      ok: true,
-      allowed: profile?.aiEnabled === true && profile?.aiChoice !== "off"
-    };
+    return { ok: true, allowed: aiConsentAllowed(rows[0]?.data?.profile) };
   } catch {
     return { ok: false, status: 503 };
   }

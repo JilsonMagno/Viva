@@ -57,6 +57,7 @@ const state = {
   aiEndpoint: "",
   aiServer: null,
   aiSources: [],
+  aiRequireConsent: false,
   lastAI: null,
   foodMode: "ok",
   foodResult: {
@@ -106,6 +107,7 @@ function reset() {
   state.aiEndpoint = "";
   state.aiServer = null;
   state.aiSources = [];
+  state.aiRequireConsent = false;
   state.lastAI = null;
   state.foodMode = "ok";
   state.foodCalls = 0;
@@ -245,6 +247,16 @@ const server = http.createServer(async (req, res) => {
 
   if (pathname === "/api/ai" && req.method === "POST") {
     const body = (await readJson(req)) || {};
+    if (state.aiRequireConsent) {
+      const profile = state.rows.get(authUserId(req))?.data?.profile;
+      const allowed = profile?.aiEnabled === true
+        && (profile.aiChoice === "on" || profile.aiChoice === "auto"
+          || !Object.prototype.hasOwnProperty.call(profile, "aiChoice"));
+      if (!allowed) {
+        json(res, { error: "ai_consent_required" }, 403);
+        return;
+      }
+    }
     state.lastAI = {
       provider: body.provider,
       model: body.model,
@@ -291,6 +303,7 @@ const server = http.createServer(async (req, res) => {
     if (typeof body.mealAnswer === "string") state.mealAnswer = body.mealAnswer;
     if (typeof body.aiEndpoint === "string") state.aiEndpoint = body.aiEndpoint;
     if ("aiServer" in body) state.aiServer = body.aiServer;
+    if ("aiRequireConsent" in body) state.aiRequireConsent = !!body.aiRequireConsent;
     if (Array.isArray(body.aiSources)) state.aiSources = body.aiSources;
     json(res, { ok: true });
     return;
