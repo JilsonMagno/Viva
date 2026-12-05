@@ -36,23 +36,25 @@ Seis abas, iguais às do app original e do protótipo:
 Os IDs internos antigos (`hoje`, `viva`, `diario`) foram mantidos para não quebrar links diretos; os rótulos visíveis são os seis acima.
 
 Testes:
-- `node tests/rls.test.mjs`: 15 verificações da migração e das regras de acesso, em Postgres real (PGlite), incluindo um usuário anônimo.
+- `node tests/rls.test.mjs`: 22 verificações da migração e das regras de acesso, em PostgreSQL via PGlite (WASM, uma conexão), incluindo usuário anônimo, cache global com escrita somente por RPC de servidor, isolamento de relatórios, exclusão atômica e retenção.
+- `node tests/migrations.test.mjs`: verifica banco vazio, ordem, idempotência, dependências e tabela de relatórios preexistente em PGlite.
+- `node tests/report-rate-limit.test.mjs`: 21 verificações da tabela e da RPC de cota em PostgreSQL via PGlite (WASM, concorrência serializada): isolamento da tabela, negação para anon/authenticated, 5/10 min e 20/dia por usuário, 10/min e 50/dia por IP, cota global atômica, virada das janelas de 10 min, minuto e dia, hash inválido, limpeza de linhas antigas, 1.000 chamadas bloqueadas por IP sem consumir a cota global, bloqueios que não incrementam nenhum contador, Retry-After por janela e concorrência serializada pelo PGlite.
 - `node tests/foods.test.mjs`: 8 verificações da base de alimentos (83 itens, fonte/referência, plausibilidade, consistência com a referência oficial e aliases sem colisão).
-- `node tests/ai-proxy.test.mjs`: 14 verificações do proxy `/api/ai`, incluindo chave do servidor, chave do usuário, visão OpenAI, Gemini nativo, modelos gratuitos de Groq/OpenRouter, contexto do usuário, pesquisa web, pergunta pessoal sem pesquisa, tarefa de interpretação de refeição sem pesquisa, recusa de foto no Groq, modelo de visão do OpenRouter e fallback quando o modelo volta vazio.
+- `node tests/ai-proxy.test.mjs`: 25 verificações do proxy `/api/ai`, incluindo consentimento lido do perfil no servidor, bloqueio de chamadas diretas com IA desligada, ausência de consentimento, consentimento malformado/revogado, falha fechada da consulta, JWT inválido, foto/refeição, limite 429 com `Retry-After`, chave do servidor, chave do usuário, visão OpenAI, Gemini nativo, modelos gratuitos de Groq/OpenRouter, contexto do usuário, pesquisa web e fallback de visão.
 - `node tests/research.test.mjs`: 18 verificações da limpeza da consulta, do filtro de pesquisa e da relevância das fontes.
-- `node tests/report.test.mjs`: 5 verificações do endpoint de relatórios, incluindo JWT, gravação do usuário, limite de contexto e fallback quando a tabela falha.
-- `node tests/food-api.test.mjs`: 11 verificações da busca de alimentos fora da tabela no Open Food Facts, incluindo JWT, padronização, plural, cache persistente, valores por 100 g, ausência de dados e recusa de produtos preparados que não correspondem ao alimento pedido.
+- `node tests/report.test.mjs`: 29 verificações do endpoint de relatórios, incluindo JWT, cota antes da gravação, 429 com `Retry-After`, falha fechada da cota, IPv4/IPv6 válidos, formatos malformados, comportamento em preview/fora da Vercel, limites de corpo/mensagem, validação de tipos, sanitização recursiva de objetos e arrays, remoção de e-mail/CPF/telefone/tokens/chaves, URL sem query e fallback sem registrar o corpo no log.
+- `node tests/food-api.test.mjs`: 16 verificações da busca de alimentos fora da tabela no Open Food Facts, incluindo JWT inválido/sem id, limite 429 com `Retry-After`, padronização, plural, cache persistente com credencial de servidor, valores por 100 g, ausência de dados e recusa de produtos preparados que não correspondem ao alimento pedido.
 - `tests/fixtures/meal-cases.json`: casos de regressão de refeições. Cada caso fixa a mensagem, os itens esperados, as gramas e as kcal totais; a suíte falha se qualquer um mudar.
-- `node tests/e2e.test.mjs`: 63 cenários no Chromium, com o Supabase simulado. Cobrem login PKCE, tela de entrada sem formulário de email, login visitante, refresh, onboarding, persistência, IA ligada/desligada, falha da IA, IA do servidor sem chave do usuário, chave própria (BYOK), foto do prato, quantidades, edição de quantidade e exclusão de alimento, edição de refeição de dia passado com troca de tipo e adição de alimento, padronização dos nomes, nomes fora da tabela, nome de alimento sozinho, regressão de refeições compostas, preparação que não vira alimento simples, pergunta que não vira refeição, IA interpretando quantidade antes da tabela, correção de refeição pelo histórico, correção com texto solto da IA que usa o parser local, correção sem alimento reconhecível que pede para repetir, resposta vazia da IA que cai no parser local, botão Reportar, fatias de queijo, peso da porção, treino com músculos/intensidade na tela principal, compras com orçamento, texto livre e pesquisa na web, dashboard/impressão, respostas locais, exportação, exclusão, logout, isolamento entre contas, links diretos, as 6 abas, PWA, acessibilidade, falha de rede e layout em 390 px em todas as abas.
-- `npm test`: roda as sete suítes.
+- `node tests/e2e.test.mjs`: 70 cenários no Chromium, com o Supabase simulado. Cobrem login PKCE, tela de entrada sem formulário de email, login visitante, refresh, onboarding, persistência, IA ligada/desligada, falha da IA, IA do servidor sem chave do usuário, chave própria (BYOK), foto do prato, quantidades, edição de quantidade e exclusão de alimento, edição de refeição de dia passado com troca de tipo e adição de alimento, padronização dos nomes, nomes fora da tabela, nome de alimento sozinho, regressão de refeições compostas, preparação que não vira alimento simples, pergunta que não vira refeição, IA interpretando quantidade antes da tabela, correção de refeição pelo histórico, correção com texto solto da IA que usa o parser local, correção sem alimento reconhecível que pede para repetir, resposta vazia da IA que cai no parser local, botão Reportar, fatias de queijo, peso da porção, treino com músculos/intensidade na tela principal, compras com orçamento, texto livre e pesquisa na web, dashboard/impressão, respostas locais, exportação, exclusão, exclusão de A preservando dados locais de B, falha de rede na exclusão, logout, logout de A preservando dados locais de B, revogação do consentimento de IA, bloqueio da foto sem consentimento, isolamento entre contas, links diretos, as 6 abas, PWA, acessibilidade, falha de rede e layout em 390 px em todas as abas.
+- `npm test`: roda as nove suítes, incluindo migrations, rate limit, RLS, APIs e E2E.
 
-## Desempenho medido (produção, 2026-11-22)
+## Desempenho medido (build local, 2026-11-22)
 
-- `index.html`: 262.679 bytes crus, 66.308 bytes em gzip e 55.143 bytes em Brotli. É uma única requisição de HTML; não há CSS ou JavaScript externo, imagens de layout ou fontes web.
+- `index.html`: 264.558 bytes crus no build local após a rodada final; o gzip local é 67.031 bytes. Brotli não foi medido neste ambiente. É uma única requisição de HTML; não há CSS ou JavaScript externo, imagens de layout ou fontes web.
 - O app carrega a configuração pública, a sessão do Supabase e, se houver, a configuração da IA. O dashboard renderiza no máximo 30 dias por vez.
 - A foto do prato usa um modelo gratuito com visão e um modelo de reserva; é reduzida no navegador para no máximo 1280 px e JPEG com qualidade ~0,82 antes de sair do dispositivo.
 - A interpretação de refeição usa um modelo gratuito de texto/visão (`google/gemma-4-31b-it:free` no OpenRouter) e cai para `google/gemma-4-26b-a4b-it:free` se o primeiro não devolver JSON válido. O parser local só entra quando a IA está desligada ou falha.
-- O service worker guarda a casca do app; a versão atual é `viva-v2.24.1`.
+- O service worker guarda a casca do app; a versão atual é `viva-v2.24.3`.
 
 ## O que depende da sua conta (não consigo criar por você)
 
@@ -62,9 +64,23 @@ Criar contas e aceitar cobranças exige o seu login. Estes são os passos mínim
 2. **Supabase, visitante**: em *Authentication > Providers > Anonymous*, ligue **Anonymous sign-ins**. É isso que permite o botão **Entrar como visitante** funcionar sem email e sem senha. O app não usa cadastro por email.
 3. **Google (opcional)**: no Google Cloud, crie um *OAuth client* do tipo *Web application*. Em *Authorized redirect URIs*, use `https://SEU-PROJETO.supabase.co/auth/v1/callback`. Depois, em Supabase *Authentication > Providers > Google*, cole o Client ID e o Client Secret. Para exibir o botão, use `AUTH_GOOGLE: true` em `config.js`.
 4. **Supabase, URLs de retorno**: em *Authentication > URL Configuration*, defina a URL de produção como *Site URL* e adicione a mesma URL e a URL local em *Redirect URLs*. Isso vale para o retorno do login Google.
-5. **Backend**: aplique as migrações de `supabase/migrations/` no SQL Editor ou pela Supabase CLI para criar `viva_data` e `viva_foods` com RLS. A Edge Function `assistente` é legada; a IA de produção usa `/api/ai` no Vercel.
-6. **Site**: preencha `config.js` com a URL e a chave do passo 1. O projeto Vercel já está conectado ao repositório; `npx vercel --prod` publica a pasta `public`. Se trocar de projeto Supabase, defina também `SUPABASE_URL` e `SUPABASE_ANON_KEY` nas variáveis do Vercel; `api/ai.mjs` valida o JWT com elas.
+5. **Backend**: aplique as migrações de `supabase/migrations/` no SQL Editor ou pela Supabase CLI para criar `viva_data`, `viva_foods`, `viva_reports` e o rate limit de relatórios com RLS. A Edge Function `assistente` é legada; a IA de produção usa `/api/ai` no Vercel. O proxy consulta o consentimento em `viva_data` com o JWT do usuário e a chave anon, sem usar a service role para isso. Defina `SUPABASE_SERVICE_ROLE_KEY` somente nas variáveis do servidor/Vercel; sem ela, `/api/report` responde 503 e não grava o relatório. Opcionalmente defina `REPORT_IP_HASH_SECRET` para separar o segredo do hash de IP; sem ela, o hash usa a credencial de servidor.
+6. **Site**: preencha `config.js` com a URL e a chave do passo 1. O projeto Vercel já está conectado ao repositório; `npx vercel --prod` publica a pasta `public`. Se trocar de projeto Supabase, defina também `SUPABASE_URL` e `SUPABASE_ANON_KEY` nas variáveis do Vercel; `api/ai.mjs` valida o JWT com elas. Para gravar o cache global de alimentos, defina `SUPABASE_SERVICE_ROLE_KEY` **somente** nas variáveis do servidor/Vercel; nunca em `config.js`. Sem essa variável, a busca continua funcionando, mas o cache não é gravado.
 7. **IA (opcional, uma vez, pelo dono)**: em *Vercel > Project > Settings > Environment Variables*, crie `AI_API_KEY` com uma chave de OpenAI, Groq, Gemini ou OpenRouter. Para começar sem custo, use uma chave gratuita de OpenRouter, Gemini ou Groq (veja a seção **IA gratuita**). Opcionalmente defina `AI_PROVIDER`, `AI_MODEL`, `AI_VISION_MODEL` e `AI_MEAL_MODEL`. Depois faça um novo deploy. O usuário pode usar essa IA só com login ou salvar a própria chave em Perfil. Sem `AI_API_KEY`, o cartão continua disponível para quem quiser usar a própria chave; sem nenhuma chave, o assistente local responde.
+
+### Variáveis e configuração da Vercel
+
+| Variável | Onde é usada | O que foi verificado no código | O que depende do ambiente |
+|---|---|---|---|
+| `SUPABASE_URL` | Servidor e cliente | `api/*.mjs` usam a URL para Auth/PostgREST; o padrão é o projeto de produção | Precisa bater com o projeto que emitiu o JWT |
+| `SUPABASE_ANON_KEY` | Servidor e cliente | Usada para validar o JWT e ler `viva_data`/`viva_foods` com RLS | Precisa ser a chave pública do mesmo projeto |
+| `SUPABASE_SERVICE_ROLE_KEY` | **Somente servidor** | `/api/report` falha 503 sem ela; `/api/food` deixa de gravar/contar cache sem ela; nunca aparece em `app.js`, `config.js`, `index.html` ou `sw.js` | Confirmar que está em Production e não em variáveis públicas |
+| `REPORT_IP_HASH_SECRET` | Somente servidor | HMAC-SHA256 do IP; fallback para a service role | Confirmar valor forte e exclusivo; rotação reinicia buckets de IP |
+| `AI_API_KEY` | Somente servidor | Chave padrão do proxy; nunca é devolvida ao navegador | Confirmar no provedor e acompanhar custo |
+| `VERCEL` / `VERCEL_ENV` | Servidor | `VERCEL=1` liga a leitura de IP; `VERCEL_ENV=preview`/`development` dispensa IP | Confirmar o ambiente real do deploy |
+| `x-vercel-forwarded-for` | Plataforma | Único header aceito; IPv4/IPv6, sem lista; hash HMAC | Não é verificável sem uma requisição real na Vercel |
+
+Respostas esperadas: `/api/ai` sem JWT ou com consentimento desligado retorna **401/403** e não chama o provedor; `/api/report` sem service role ou sem IP válido em produção retorna **503**; cotas excedidas retornam **429** com `Retry-After`. O código não presume que as variáveis estão configuradas; a configuração real da Vercel/Supabase precisa ser conferida manualmente.
 
 Depois disso, abra o link no celular e toque em *Adicionar à tela inicial*.
 
@@ -138,9 +154,19 @@ Todo resultado encontrado é gravado na tabela `public.viva_foods`, para que o m
 - cada leitura incrementa `hits` e atualiza `last_used_at`;
 - se o cache estiver vencido e o Open Food Facts falhar, o app devolve o último valor válido em vez de perder o alimento.
 
-A tabela guarda apenas nome, macros, porção, fonte e URL pública. Não guarda dados de saúde, conta ou diário. Usuários autenticados só podem **ler**; a gravação passa pela função `viva_save_food`, que valida o formato e os valores. A função `viva_touch_food` conta o uso.
+A tabela guarda apenas nome, macros, porção, fonte e URL pública. Não guarda dados de saúde, conta ou diário. Usuários autenticados só podem **ler**; a gravação passa pela função `viva_save_food`, executada apenas com a credencial de servidor, que valida o formato e os valores. As funções usam `SECURITY INVOKER`, então a escrita depende dos privilégios do `service_role`, não de um owner poderoso. A função `viva_touch_food` conta o uso e também exige a credencial de servidor. Sem `SUPABASE_SERVICE_ROLE_KEY`, a API não grava nem conta o cache, mas continua buscando no Open Food Facts.
 
-Para ativar em produção, aplique a migração `supabase/migrations/20261122150000_food_cache.sql` no SQL Editor do Supabase. Sem ela, a API continua funcionando: apenas segue consultando o Open Food Facts e ignora o cache.
+**Por que o cache é global:** a chave é o nome normalizado do alimento, não a conta. O conteúdo é dado nutricional público do Open Food Facts, sem `user_id`, sem diário e sem horário de consumo. Individualizar o cache por usuário reduziria o reaproveitamento e aumentaria o custo sem proteger um dado pessoal que a tabela não contém. O risco residual é inferência por consulta rara: alguém que consiga ler a tabela e correlacionar horários de `updated_at`/`hits` pode levantar hipóteses sobre hábitos. Como o cache não registra quem consultou, a inferência exige acesso ao banco ou combinação com outra fonte; por isso a decisão é mantê-lo global nesta fase e revisar se o produto passar a guardar termos personalizados.
+
+### Dependência de implantação do cache
+
+A PR #1 **não cria** `public.viva_foods`. A migration-base é `supabase/migrations/20261122150000_food_cache.sql`, que já está na `main`. A ordem obrigatória é:
+
+1. `20261122090000_init.sql`;
+2. `20261122150000_food_cache.sql`;
+3. `20261122200000_harden_food_cache.sql`.
+
+A auditoria constatou que `public.viva_foods` **não existe no banco de produção**. Portanto, não aplique apenas a migration de hardening: ela falha com mensagem explícita se a tabela não existir. Aplique a base primeiro e valide a existência da tabela antes do hardening. Sem a tabela, a API continua funcionando, mas ignora o cache.
 
 ## Treinos
 
@@ -186,7 +212,7 @@ O registro é **IA-first** quando a IA está ligada: a mensagem de refeição é
 
 No celular, ao tocar no campo de mensagem, o chat ocupa a tela acima do teclado. Cabeçalho, sugestões, aviso e abas saem de cena; o histórico fica visível e rola para a última mensagem enquanto você digita. Ao sair do campo, a tela volta ao normal.
 
-Perfis antigos com a IA incluída disponível e sem escolha registrada ligam a IA automaticamente. Quem desligar em Perfil fica desligado e recebe uma orientação clara no chat, em vez de “Ainda não entendi”.
+Novos usuários começam com a IA desligada, mesmo quando a IA incluída está disponível. Perfis antigos com `aiEnabled: true` continuam ligados quando `aiChoice` é `"on"`, `"auto"` ou está ausente; `aiChoice: "off"` ou desconhecido bloqueia. Perfis desligados, inclusive com `aiChoice: "auto"` legado, continuam desligados até o usuário ligar em Perfil. Quem desligar em Perfil fica desligado e recebe uma orientação clara no chat, em vez de “Ainda não entendi”. Se o servidor de IA ficar indisponível, a escolha é preservada; o app avisa e usa as respostas locais até o serviço voltar.
 
 A pesquisa na web só entra em temas de saúde ou quando o usuário pede explicitamente. Mensagens curtas como “Testando”, “oi” e “obrigado” recebem resposta curta, sem fontes e sem discurso de redirecionamento.
 
@@ -217,8 +243,8 @@ Na aba **Atividades**, o cartão **Compras com orçamento** monta uma cesta para
 ## Decisões
 
 - **Banco e login: Supabase.** Uma linha `jsonb` por conta. É simples e suficiente para duas pessoas. Separar em tabelas por tipo de registro fica para a Fase 3.
-- **IA: chave do dono no servidor por padrão; chave própria opcional.** O Vercel guarda `AI_API_KEY`; o navegador nunca recebe essa chave. O app chama `/api/ai`, que valida o JWT do Supabase, aplica limite de 30 perguntas/min por usuário e repassa a pergunta ao provedor. Quem preferir pode salvar a própria chave em Perfil; ela fica no `localStorage` daquele navegador e tem prioridade sobre a chave do servidor. Com a IA ligada, o provedor recebe a pergunta, o contexto de saúde descrito acima e, quando o usuário pede, a foto do prato. Com a pesquisa ligada, a pergunta também vai para Wikipedia/PubMed ou para o Tavily, se configurado. Sem a IA, os dados ficam só no Supabase. Nomes de alimentos fora da tabela são enviados ao Open Food Facts para consulta; os valores ficam no seu diário no Supabase.
-- **Dados de saúde (LGPD):** cada conta vê só os próprios dados. O app tem exportação e exclusão. O texto de consentimento deve passar por revisão jurídica antes de o app ser usado por mais pessoas.
+- **IA: chave do dono no servidor por padrão; chave própria opcional; consentimento validado no servidor.** O Vercel guarda `AI_API_KEY`; o navegador nunca recebe essa chave. O app chama `/api/ai`, que valida o JWT, consulta o `aiEnabled` atual do próprio perfil em `viva_data` e só então aplica o limite de 30 perguntas/min por usuário e repassa a pergunta ao provedor. O corpo da requisição não é aceito como prova de consentimento. Quem preferir pode salvar a própria chave em Perfil; ela fica no `localStorage` daquele navegador e tem prioridade sobre a chave do servidor. Com a IA ligada, o provedor recebe a pergunta, o contexto de saúde descrito acima e, quando o usuário pede, a foto do prato. Com a pesquisa ligada, a pergunta também vai para Wikipedia/PubMed ou para o Tavily, se configurado. Sem a IA, os dados ficam só no Supabase. Nomes de alimentos fora da tabela são enviados ao Open Food Facts para consulta; os valores ficam no seu diário no Supabase.
+- **Dados de saúde (LGPD):** cada conta vê só os próprios dados. O app tem exportação e exclusão do diário, dos relatórios e dos dados locais. O texto de consentimento deve passar por revisão jurídica antes de o app ser usado por mais pessoas.
 - **Fora desta versão:** lembretes, compartilhamento entre contas e exclusão da conta de login (o app apaga os dados, mas o usuário de autenticação continua existindo no Supabase).
 
 ## IA: chave do dono ou chave própria
@@ -241,7 +267,7 @@ Sem `AI_API_KEY`, o usuário ainda pode salvar a própria chave. Sem nenhuma cha
 - “o que posso jantar?”
 - “estou com dor/cansaço” (orienta procurar um profissional)
 
-Privacidade: com a IA ligada, a pergunta, o contexto de saúde (perfil, metas, refeições, água, atividades, peso e histórico) e, quando o usuário envia uma foto, a imagem do prato vão ao provedor. Com a pesquisa ligada, a pergunta também vai para Wikipedia/PubMed ou para o Tavily, se configurado. Tokens, chaves, senhas e e-mail não são enviados. Com a IA desligada, nada disso sai do app. Limite: 30 perguntas/min por usuário. O dono paga o uso da chave do servidor; quem usa a própria chave paga o próprio provedor. Acompanhe o gasto no provedor.
+Privacidade: com a IA ligada, a pergunta, o contexto de saúde (perfil, metas, refeições, água, atividades, peso e histórico) e, quando o usuário envia uma foto, a imagem do prato vão ao provedor. Com a pesquisa ligada, a pergunta também vai para Wikipedia/PubMed ou para o Tavily, se configurado. Tokens, chaves, senhas e e-mail não são enviados. Com a IA desligada, nada disso sai do app. O servidor consulta o consentimento atual em `viva_data` com o JWT do usuário antes de ler o corpo e antes de qualquer chamada ao provedor; consentimento ausente, malformado ou revogado retorna 403 e não envia imagem, pergunta ou contexto. Limite: 30 perguntas/min por usuário, em memória por instância (ver limitações). O dono paga o uso da chave do servidor; quem usa a própria chave paga o próprio provedor. Acompanhe o gasto no provedor.
 
 Provedores e modelos padrão:
 
@@ -284,6 +310,49 @@ Dá para usar um modelo gratuito sem mudar o código: o app já aceita os três 
 
 Os limites gratuitos mudam com frequência. Confira a página de preços/limites do provedor antes de compartilhar o app com muitas pessoas.
 
+## Relatórios de problemas
+
+O endpoint `/api/report` limita o corpo a 64 KB, a mensagem a 8.000 caracteres e o contexto a 24 KB. Apenas os campos previstos do relatório são gravados; campos desconhecidos, como chaves de API, são descartados. Objetos e arrays são sanitizados recursivamente, com limite de profundidade e de itens. E-mails, CPF, telefones, tokens, chaves e URLs com query são removidos ou reduzidos. Se a gravação falhar, o log registra somente evento, status, tipo e tamanho, sem pergunta, resposta ou contexto.
+
+A interface mostra o relatório antes do envio. O payload padrão não inclui nome, e-mail, peso, altura, alimentos detalhados nem histórico da conversa: envia a pergunta, a resposta, a tela, a versão, totais do dia e rótulos/contagem de refeições.
+
+O rate limit é aplicado no servidor antes de ler o corpo: **5 relatórios por 10 minutos (janela fixa de 10 minutos, alinhada ao relógio) e 20 por dia por usuário**, **10 por minuto e 50 por dia por IP** e **100 por minuto no total**. Os contadores são incrementados somente quando a requisição passa por **todos** os limites; chamadas bloqueadas não incrementam usuário, IP nem global. A verificação e os incrementos acontecem sob locks na ordem fixa usuário 10 min, usuário dia, IP minuto, IP dia e global, o que evita deadlocks entre as mesmas linhas. A cota global é atômica e para em 100/min. Os contadores ficam em `public.viva_report_rate_limits` e são consumidos atomicamente pela RPC `public.viva_consume_report_quota(p_user_id, p_ip_hash)`; uma requisição bloqueada não consome cota de nenhuma dimensão. A tabela e a RPC são restritas ao `service_role`; o endpoint valida o JWT, usa `SUPABASE_SERVICE_ROLE_KEY` somente no servidor e passa o `user.id` verificado. `anon` e `authenticated` não podem chamar a RPC diretamente nem inserir em `viva_reports`: a API grava com `service_role` depois de consumir a cota, então uma chamada direta ao PostgREST não contorna o limite.
+
+**Por que contar somente requisições permitidas:** se uma chamada bloqueada pelo IP consumisse a cota do usuário, um IP compartilhado por NAT ou operadora móvel poderia esgotar a cota de usuários que não tiveram nenhuma chamada aceita. O mesmo vale para o global. Contar todas as tentativas não aumenta a duração da janela fixa, mas cria esse bloqueio colateral e deixa usuário, IP e global com regras diferentes. A decisão é *all-or-nothing*: a RPC verifica todas as cotas sob lock e só incrementa os cinco contadores depois que todas passam. O custo é que tentativas bloqueadas não aparecem nos contadores; telemetria de abuso deve vir de logs e métricas, não da cota.
+
+O IP vem somente de `x-vercel-forwarded-for`, quando a função roda na Vercel (`VERCEL=1`). A Vercel documenta que sobrescreve `X-Forwarded-For` para evitar spoofing; por isso `x-forwarded-for` e `x-real-ip` são ignorados no código. O valor precisa ser um único IPv4 ou IPv6 válido; na Vercel de produção (ou quando `VERCEL_ENV` não é `preview`/`development`), sem IP válido o endpoint responde **503** e não grava. O IP é transformado em HMAC-SHA256 com `REPORT_IP_HASH_SECRET` (fallback: `SUPABASE_SERVICE_ROLE_KEY`); somente o hash hexadecimal é enviado e armazenado. O IP em texto puro não é gravado nem logado.
+
+Ao exceder, a resposta é **429** com `Retry-After`. Se a RPC falhar, a credencial de servidor faltar ou o hash do IP falhar, o endpoint responde **503** e não grava o relatório: falha fechada, sem bypass por indisponibilidade. Não há contador em memória local como mecanismo principal.
+
+Limitações conhecidas:
+
+- NAT e operadoras móveis compartilham IP; o limite por IP pode afetar vários usuários legítimos. O limite é 10/min e 50/dia por IP.
+- IPv6 pode ser rotacionado pelo cliente; o hash usa o endereço completo, sem normalização para /64.
+- A janela de 10 minutos por usuário é fixa: pode haver uma rajada de até 5 chamadas antes da virada e 5 depois. O limite não é uma janela deslizante.
+- Vários IPs e várias contas ainda podem consumir a cota global de 100/min. Isso limita o dano total, mas **não é proteção completa contra abuso distribuído** (DDoS/botnet). Não foi contratado WAF ou Bot Management pago.
+- Com CDN/proxy na frente da Vercel, `x-vercel-forwarded-for` pode ser o IP do proxy; a configuração suportada é a Vercel como borda.
+- Fora da Vercel, ou em preview/dev sem o header, o limite por IP fica desativado; permanecem os limites por usuário e global. O deploy de produção do projeto é Vercel e exige o header.
+- O teste automatizado de concorrência usa PGlite, que serializa as consultas. A concorrência também foi exercitada em PostgreSQL 16.16 local (imagem oficial em Docker), com as seis migrações do combined: 120 chamadas concorrentes de usuários/IPs distintos produziram 100 aceitas e 0 falhas; 12 chamadas do mesmo usuário produziram 5 aceitas; 12 usuários no mesmo IP produziram 10 aceitas; `anon`/`authenticated` foram negados e `service_role` autorizado. Isso não substitui a validação em Supabase/PostgREST/Vercel de staging, que segue pendente.
+- Os buckets de IP são apagados após 2 dias pela própria RPC; o hash é pseudônimo, mas não é anônimo. Rotacionar `REPORT_IP_HASH_SECRET` reinicia os contadores de IP.
+
+Para ativar em produção, aplique as migrações `supabase/migrations/20261122180000_reports.sql`, `supabase/migrations/20261122210000_harden_reports.sql` e `supabase/migrations/20261122215000_report_rate_limit.sql`. A segunda cria a tabela se ela ainda não existir, aplica RLS, remove o insert direto de `authenticated`, concede `insert`/`select`/`delete` ao `service_role`, cria o índice de retenção e as funções de exclusão e retenção; a terceira cria o contador durável do rate limit. A PR #4 não tem migration própria.
+
+## Exclusão e retenção
+
+**Apagar todos os dados** (em Perfil) chama a função `viva_delete_my_data`, que apaga em uma transação o diário (`viva_data`) e os relatórios (`viva_reports`) da conta. No navegador, a mesma ação remove a chave de IA e o backup da última importação **somente da conta confirmada**; chaves de outras contas no mesmo navegador são preservadas. Chaves antigas sem dono só são removidas quando não existe outra conta com dados locais no navegador. A conta de login continua existindo; para remover o usuário de autenticação, use o painel do Supabase.
+
+A exclusão no banco é atômica: se a RPC falhar ou a rede cair, o app não limpa os dados locais nem mostra sucesso. O usuário continua na tela e pode tentar de novo.
+
+Os relatórios de problemas podem conter trechos de saúde. A retenção padrão é de **90 dias**. A função `viva_prune_reports(max_age interval)` só pode ser executada pelo `service_role` e recusa prazos menores que 1 dia. Para limpar manualmente no SQL Editor:
+
+```sql
+select public.viva_prune_reports();
+```
+
+A retenção **não está automatizada** neste repositório. Para automatizar, avalie `pg_cron`/Supabase Cron no ambiente autorizado e agende a chamada apenas depois de confirmar a extensão e as permissões. Veja `docs/retention-scheduling.md`.
+
+A exclusão e a retenção são criadas pela migration `20261122210000_harden_reports.sql` (PR #2). A PR #4 não cria migration própria; ela depende da PR #2 e altera apenas o fluxo local do navegador.
+
 ## Base de alimentos e fontes
 
 Os 83 alimentos ficam em `FOODS` (`app.js`) com valores por 100 g. As 3 preparações compostas ficam em `DISHES`. Cada item tem `src` e `ref`:
@@ -307,9 +376,15 @@ Valores de rótulos de produtos industrializados podem variar. A base serve para
 - Se dois aparelhos salvarem ao mesmo tempo, vale o último envio.
 - A base tem 83 alimentos, com valores por 100 g da TACO 4ª ed. (NEPA/UNICAMP) e do USDA FoodData Central. As 3 preparações compostas usam estimativas e aparecem como tal. Rótulos de produtos industrializados podem variar. Confira a embalagem quando ela existir.
 - As metas são estimativas padrão (Mifflin-St Jeor com fator de atividade 1,5). Não substituem orientação de nutricionista ou médico.
-- A IA do servidor tem limite de 30 perguntas/min por usuário; a cota do provedor é do dono. A chave própria usa a cota do provedor do usuário.
+- A IA do servidor tem limite de **30 perguntas/min por usuário**; a cota do provedor é do dono. A chave própria usa a cota do provedor do usuário. O limite é em memória, por instância: não é durável, zera no cold start e pode ser multiplicado por instâncias concorrentes da Vercel. Não há limite por IP nem global neste endpoint. Chamadas acima do limite retornam 429 com `Retry-After: 60`. O risco financeiro é maior quando a chave do servidor está configurada; monitore o gasto no provedor e os logs da função.
+- A busca de alimentos tem limite de **20 consultas/min por usuário**, também em memória por instância e sem dimensão de IP/global. O risco principal é bloqueio temporário pelo Open Food Facts e pressão no cache, não custo direto por chamada. O endpoint exige `user.id` válido; antes, uma resposta sem id caía no bucket compartilhado `anon`.
+- **Limite durável de IA/Food:** não foi introduzido nesta rodada. Reutilizar a RPC de relatórios seria incorreto porque as cotas, janelas e a semântica all-or-nothing são específicas de `/api/report`; uma solução durável exigiria tabela/RPC próprias e uma escrita no Postgres por chamada, o que aumenta custo e latência. Para o estágio atual, ficam limites conservadores, 429 com `Retry-After`, validação de usuário e monitoramento. A recomendação futura é uma cota dedicada por endpoint ou Vercel WAF/Bot Management, com decisão explícita de custo.
+- O endpoint de relatórios tem cota durável de 5/10 min e 20/dia por usuário, 10/min e 50/dia por IP e 100/min global. O limite é aplicado no Postgres, não apenas na instância serverless; a RPC de cota é service_role-only.
+- O cache `viva_foods` é global e legível por qualquer conta autenticada. Ele guarda apenas nome normalizado e dados nutricionais públicos, sem `user_id`; consultas raras podem permitir inferência por horário/`hits`, mas não identificam a conta. A justificativa para mantê-lo global está na seção do cache; a escrita continua service_role-only.
+- O consentimento de IA é validado no servidor em `viva_data.data.profile.aiEnabled`, com o JWT do usuário e RLS. O corpo não é prova de consentimento. São aceitos apenas `aiEnabled: true` com `aiChoice` `"on"`, `"auto"` legado ou ausente; `aiEnabled` diferente de `true`, `aiChoice: "off"`, valor desconhecido, perfil ausente/malformado ou falha na consulta bloqueiam a chamada antes de qualquer envio ao provedor. A interface também desliga a IA localmente ao receber 403.
 - A chave própria fica no `localStorage`; como qualquer credencial no navegador, ela pode ser lida por XSS ou por quem tiver acesso ao dispositivo. Use uma chave com limite de gasto e revogue se o dispositivo for compartilhado. A chave é removida no logout e ao apagar os dados.
 - A foto é comprimida no navegador antes do envio, mas ainda sai do dispositivo. Não envie fotos com pessoas identificáveis sem necessidade.
+- A sessão do Supabase e a chave BYOK ficam no `localStorage`; o CSP usa `'unsafe-inline'` para scripts porque o build injeta o app no HTML. Migrar para cookies `HttpOnly` ou nonce/hash de CSP exige mudança arquitetural e não foi feito nesta rodada.
 
 ## Rodar localmente
 
@@ -338,10 +413,10 @@ manifest.webmanifest             instalação no celular
 icon.svg, icon-192.png, icon-512.png
 sw.js                            cache da casca do app (nunca cacheia /sb/)
 supabase/config.toml             verify_jwt da função assistente legada
-supabase/migrations/             tabela viva_data com RLS
+supabase/migrations/             tabelas viva_data, viva_foods e viva_reports com RLS
 supabase/functions/assistente/   função legada de IA com chave do servidor
 scripts/deploy-backend.sh        publica migração, segredos e função
-tests/rls.test.mjs               RLS em Postgres real (PGlite)
+tests/rls.test.mjs               RLS em PostgreSQL via PGlite (WASM)
 tests/foods.test.mjs             base de alimentos e fontes
 tests/ai-proxy.test.mjs          contrato do proxy de IA e visão
 tests/food-api.test.mjs          contrato da busca de alimentos fora da tabela
