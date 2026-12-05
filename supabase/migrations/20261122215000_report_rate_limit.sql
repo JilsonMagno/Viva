@@ -28,10 +28,11 @@ create policy viva_report_rate_limits_service on public.viva_report_rate_limits
   using (true)
   with check (true);
 
--- Remove a assinatura antiga, caso uma versão anterior tenha sido aplicada.
+-- Remove assinaturas antigas, caso uma versão anterior tenha sido aplicada.
 drop function if exists public.viva_consume_report_quota();
+drop function if exists public.viva_consume_report_quota(uuid);
 
-create or replace function public.viva_consume_report_quota(p_user_id uuid)
+create or replace function public.viva_consume_report_quota(p_user_id uuid, p_ip_hash text default null)
 returns table (allowed boolean, retry_after integer)
 language plpgsql
 security definer
@@ -43,11 +44,16 @@ declare
   day_start timestamptz;
   user_minute integer;
   user_day integer;
+  ip_minute integer;
+  ip_day integer;
   global_minute integer;
   wait_seconds integer := 60;
 begin
   if p_user_id is null then
     raise exception 'missing_user' using errcode = '22023';
+  end if;
+  if p_ip_hash is not null and p_ip_hash !~ '^[0-9a-f]{64}$' then
+    raise exception 'invalid_ip_hash' using errcode = '22023';
   end if;
 
   now_ts := clock_timestamp();
@@ -68,6 +74,25 @@ begin
         window_start = case when limits.window_start < excluded.window_start then excluded.window_start else limits.window_start end
   returning limits.hits into user_day;
 
+  if p_ip_hash is not null then
+    insert into public.viva_report_rate_limits as limits (bucket, window_start, hits)
+    values ('ip:' || p_ip_hash || ':minute', minute_start, 1)
+    on conflict (bucket) do update
+      set hits = case when limits.window_start < excluded.window_start then 1 else limits.hits + 1 end,
+          window_start = case when limits.window_start < excluded.window_start then excluded.window_start else limits.window_start end
+    returning limits.hits into ip_minute;
+
+    insert into public.viva_report_rate_limits as limits (bucket, window_start, hits)
+    values ('ip:' || p_ip_hash || ':day', day_start, 1)
+    on conflict (bucket) do update
+      set hits = case when limits.window_start < excluded.window_start then 1 else limits.hits + 1 end,
+          window_start = case when limits.window_start < excluded.window_start then excluded.window_start else limits.window_start end
+    returning limits.hits into ip_day;
+  else
+    ip_minute := 0;
+    ip_day := 0;
+  end if;
+
   insert into public.viva_report_rate_limits as limits (bucket, window_start, hits)
   values ('global:minute', minute_start, 1)
   on conflict (bucket) do update
@@ -87,6 +112,18 @@ begin
       ceil(extract(epoch from (day_start + interval '1 day' - now_ts)))::integer
     );
   end if;
+  if ip_minute > 10 then
+    wait_seconds := greatest(
+      wait_seconds,
+      ceil(extract(epoch from (minute_start + interval '1 minute' - now_ts)))::integer
+    );
+  end if;
+  if ip_day > 50 then
+    wait_seconds := greatest(
+      wait_seconds,
+      ceil(extract(epoch from (day_start + interval '1 day' - now_ts)))::integer
+    );
+  end if;
   if global_minute > 100 then
     wait_seconds := greatest(
       wait_seconds,
@@ -97,12 +134,15 @@ begin
   delete from public.viva_report_rate_limits
   where window_start < now_ts - interval '2 days';
 
-  allowed := user_minute <= 5 and user_day <= 20 and global_minute <= 100;
+  allowed := user_minute <= 5
+    and user_day <= 20
+    and global_minute <= 100
+    and (p_ip_hash is null or (ip_minute <= 10 and ip_day <= 50));
   retry_after := least(greatest(wait_seconds, 1), 86400);
   return next;
 end;
 $$;
 
-alter function public.viva_consume_report_quota(uuid) owner to service_role;
-revoke all on function public.viva_consume_report_quota(uuid) from public, anon, authenticated, service_role;
-grant execute on function public.viva_consume_report_quota(uuid) to service_role;
+alter function public.viva_consume_report_quota(uuid, text) owner to service_role;
+revoke all on function public.viva_consume_report_quota(uuid, text) from public, anon, authenticated, service_role;
+grant execute on function public.viva_consume_report_quota(uuid, text) to service_role;

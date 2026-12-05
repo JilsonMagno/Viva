@@ -1,8 +1,14 @@
+import { createHmac } from "node:crypto";
+import { isIP } from "node:net";
+
 export const config = { maxDuration: 15 };
 
 const SUPABASE_URL = process.env.SUPABASE_URL || "https://fmkmrrqseijcgcawqzoj.supabase.co";
 const SUPABASE_KEY = process.env.SUPABASE_ANON_KEY || "sb_publishable__fM5rGKVNvICUJCoAJL6Jg_xZHtp9ES";
 const SUPABASE_SERVICE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+const IP_HASH_SECRET = String(process.env.REPORT_IP_HASH_SECRET || SUPABASE_SERVICE_KEY).trim();
+const ON_VERCEL = process.env.VERCEL === "1";
+const REQUIRE_IP = ON_VERCEL && process.env.VERCEL_ENV === "production";
 const TABLE = "viva_reports";
 const MAX_MESSAGE = 8000;
 const MAX_CONTEXT = 24000;
@@ -145,6 +151,17 @@ function byteSize(value) {
   return typeof Buffer === "undefined" ? text.length : Buffer.byteLength(text, "utf8");
 }
 
+function requestIp(req) {
+  if (!ON_VERCEL) return null;
+  const raw = String(req.headers?.["x-vercel-forwarded-for"] || "").trim();
+  if (!raw || raw.includes(",")) return null;
+  return isIP(raw) ? raw : null;
+}
+
+function hashIp(ip) {
+  return createHmac("sha256", IP_HASH_SECRET).update(ip).digest("hex");
+}
+
 export default async function handler(req, res) {
   if (req.method !== "POST") {
     json(res, 405, { error: "method_not_allowed" });
@@ -176,6 +193,19 @@ export default async function handler(req, res) {
     return;
   }
 
+  const ip = requestIp(req);
+  if (REQUIRE_IP && !ip) {
+    console.error(JSON.stringify({ event: "viva_report_ip_unavailable" }));
+    json(res, 503, { error: "rate_limit_unavailable" });
+    return;
+  }
+  if (ip && !IP_HASH_SECRET) {
+    console.error(JSON.stringify({ event: "viva_report_ip_hash_not_configured" }));
+    json(res, 503, { error: "rate_limit_unavailable" });
+    return;
+  }
+  const ipHash = ip ? hashIp(ip) : null;
+
   // A cota é consumida antes de ler o corpo: payloads inválidos também contam.
   // A RPC é service_role-only; o user.id vem do JWT já validado acima.
   const quotaRes = await fetch(`${SUPABASE_URL}/rest/v1/rpc/viva_consume_report_quota`, {
@@ -185,7 +215,7 @@ export default async function handler(req, res) {
       Authorization: `Bearer ${SUPABASE_SERVICE_KEY}`,
       "Content-Type": "application/json"
     },
-    body: JSON.stringify({ p_user_id: user.id })
+    body: JSON.stringify({ p_user_id: user.id, p_ip_hash: ipHash })
   }).catch(() => null);
   if (!quotaRes || !quotaRes.ok) {
     console.error(JSON.stringify({

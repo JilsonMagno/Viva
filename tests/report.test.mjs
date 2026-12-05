@@ -1,3 +1,5 @@
+import { createHmac } from "node:crypto";
+
 let failed = 0;
 function check(name, fn) {
   return Promise.resolve().then(fn).then(() => console.log(`ok  ${name}`)).catch((error) => {
@@ -19,8 +21,18 @@ function response() {
   };
 }
 function request(body, headers = {}) {
-  return { method: "POST", headers: { authorization: "Bearer token", ...headers }, body };
+  return {
+    method: "POST",
+    headers: {
+      authorization: "Bearer token",
+      "x-vercel-forwarded-for": "203.0.113.10",
+      ...headers
+    },
+    body
+  };
 }
+
+const IP_HASH = createHmac("sha256", "ip-secret").update("203.0.113.10").digest("hex");
 
 let insertMode = "ok";
 let inserted = null;
@@ -31,6 +43,9 @@ let quotaApikey = "";
 let quotaBody = "";
 const originalFetch = globalThis.fetch;
 process.env.SUPABASE_SERVICE_ROLE_KEY = "service-test";
+process.env.VERCEL = "1";
+process.env.VERCEL_ENV = "production";
+process.env.REPORT_IP_HASH_SECRET = "ip-secret";
 globalThis.fetch = async (url, options = {}) => {
   const target = String(url);
   if (target.includes("/auth/v1/user")) {
@@ -88,9 +103,38 @@ await check("cota usa credencial de servidor e o user.id verificado", async () =
   assert(quotaCalls === 1, "a RPC de cota deve ser chamada uma vez");
   assert(quotaAuth === "Bearer service-test", "a cota deve usar a credencial de servidor");
   assert(quotaApikey === "service-test", "apikey deve ser a credencial de servidor");
-  assert(quotaBody === JSON.stringify({ p_user_id: "user-test" }), "a cota deve receber apenas o user.id do JWT");
+  assert(quotaBody === JSON.stringify({ p_user_id: "user-test", p_ip_hash: IP_HASH }), "a cota deve receber o user.id e o hash do IP");
   assert(!quotaBody.includes("teste"), "a cota não deve receber a pergunta");
   assert(!quotaBody.includes("outro-usuario"), "a cota não deve aceitar user_id do corpo");
+  assert(!quotaBody.includes("203.0.113.10"), "a cota não deve receber o IP em texto puro");
+});
+
+await check("x-forwarded-for do cliente é ignorado", async () => {
+  quotaCalls = 0;
+  quotaBody = "";
+  const res = response();
+  await handler(request({ question: "teste", context: {} }, {
+    "x-forwarded-for": "198.51.100.77",
+    "x-real-ip": "198.51.100.88"
+  }), res);
+  assert(res.statusCode === 200, `status ${res.statusCode}`);
+  assert(quotaCalls === 1, "a RPC deve ser chamada uma vez");
+  assert(quotaBody.includes(IP_HASH), "deve usar o IP da Vercel");
+  assert(!quotaBody.includes("198.51.100.77"), "não deve confiar no x-forwarded-for");
+  assert(!quotaBody.includes("198.51.100.88"), "não deve confiar no x-real-ip");
+});
+
+await check("IP ausente ou inválido na Vercel falha fechado", async () => {
+  for (const header of ["", "not-an-ip", "203.0.113.10, 198.51.100.77"]) {
+    quotaCalls = 0;
+    inserted = null;
+    const res = response();
+    await handler(request({ question: "teste", context: {} }, { "x-vercel-forwarded-for": header }), res);
+    assert(res.statusCode === 503, `status ${res.statusCode} para ${JSON.stringify(header)}`);
+    assert(res.body.error === "rate_limit_unavailable", "erro");
+    assert(quotaCalls === 0, "não deveria consultar a cota sem IP válido");
+    assert(inserted === null, "não deveria gravar");
+  }
 });
 
 await check("cota esgotada responde 429 com Retry-After", async () => {
@@ -359,4 +403,4 @@ if (failed) {
   console.error(`\n${failed} falha(s).`);
   process.exit(1);
 }
-console.log("\n22 verificações ok, 0 falha(s).");
+console.log("\n24 verificações ok, 0 falha(s).");
