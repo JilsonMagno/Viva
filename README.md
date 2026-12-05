@@ -36,7 +36,7 @@ Seis abas, iguais às do app original e do protótipo:
 Os IDs internos antigos (`hoje`, `viva`, `diario`) foram mantidos para não quebrar links diretos; os rótulos visíveis são os seis acima.
 
 Testes:
-- `node tests/rls.test.mjs`: 22 verificações da migração e das regras de acesso, em PostgreSQL via PGlite (WASM, uma conexão), incluindo usuário anônimo, cache global somente por RPC de servidor, isolamento de relatórios, exclusão atômica e retenção.
+- `node tests/rls.test.mjs`: 22 verificações da migração e das regras de acesso, em PostgreSQL via PGlite (WASM, uma conexão), incluindo usuário anônimo, cache global com escrita somente por RPC de servidor, isolamento de relatórios, exclusão atômica e retenção.
 - `node tests/migrations.test.mjs`: verifica banco vazio, ordem, idempotência, dependências e tabela de relatórios preexistente em PGlite.
 - `node tests/report-rate-limit.test.mjs`: 21 verificações da tabela e da RPC de cota em PostgreSQL via PGlite (WASM, concorrência serializada): isolamento da tabela, negação para anon/authenticated, 5/10 min e 20/dia por usuário, 10/min e 50/dia por IP, cota global atômica, virada das janelas de 10 min, minuto e dia, hash inválido, limpeza de linhas antigas, 1.000 chamadas bloqueadas por IP sem consumir a cota global, bloqueios que não incrementam nenhum contador, Retry-After por janela e concorrência serializada pelo PGlite.
 - `node tests/foods.test.mjs`: 8 verificações da base de alimentos (83 itens, fonte/referência, plausibilidade, consistência com a referência oficial e aliases sem colisão).
@@ -48,9 +48,9 @@ Testes:
 - `node tests/e2e.test.mjs`: 69 cenários no Chromium, com o Supabase simulado. Cobrem login PKCE, tela de entrada sem formulário de email, login visitante, refresh, onboarding, persistência, IA ligada/desligada, falha da IA, IA do servidor sem chave do usuário, chave própria (BYOK), foto do prato, quantidades, edição de quantidade e exclusão de alimento, edição de refeição de dia passado com troca de tipo e adição de alimento, padronização dos nomes, nomes fora da tabela, nome de alimento sozinho, regressão de refeições compostas, preparação que não vira alimento simples, pergunta que não vira refeição, IA interpretando quantidade antes da tabela, correção de refeição pelo histórico, correção com texto solto da IA que usa o parser local, correção sem alimento reconhecível que pede para repetir, resposta vazia da IA que cai no parser local, botão Reportar, fatias de queijo, peso da porção, treino com músculos/intensidade na tela principal, compras com orçamento, texto livre e pesquisa na web, dashboard/impressão, respostas locais, exportação, exclusão, exclusão de A preservando dados locais de B, falha de rede na exclusão, logout, logout de A preservando dados locais de B, revogação do consentimento de IA, bloqueio da foto sem consentimento, isolamento entre contas, links diretos, as 6 abas, PWA, acessibilidade, falha de rede e layout em 390 px em todas as abas.
 - `npm test`: roda as nove suítes, incluindo migrations, rate limit, RLS, APIs e E2E.
 
-## Desempenho medido (produção, 2026-11-22)
+## Desempenho medido (build local, 2026-11-22)
 
-- `index.html`: 262.679 bytes crus, 66.308 bytes em gzip e 55.143 bytes em Brotli. É uma única requisição de HTML; não há CSS ou JavaScript externo, imagens de layout ou fontes web.
+- `index.html`: 264.062 bytes crus e 66.554 bytes em gzip no build local após o hardening; Brotli não foi medido neste ambiente. É uma única requisição de HTML; não há CSS ou JavaScript externo, imagens de layout ou fontes web.
 - O app carrega a configuração pública, a sessão do Supabase e, se houver, a configuração da IA. O dashboard renderiza no máximo 30 dias por vez.
 - A foto do prato usa um modelo gratuito com visão e um modelo de reserva; é reduzida no navegador para no máximo 1280 px e JPEG com qualidade ~0,82 antes de sair do dispositivo.
 - A interpretação de refeição usa um modelo gratuito de texto/visão (`google/gemma-4-31b-it:free` no OpenRouter) e cai para `google/gemma-4-26b-a4b-it:free` se o primeiro não devolver JSON válido. O parser local só entra quando a IA está desligada ou falha.
