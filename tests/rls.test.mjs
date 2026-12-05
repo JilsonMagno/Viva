@@ -393,6 +393,8 @@ await check("17. RPCs de cache usam SECURITY INVOKER e não ampliam privilégios
 
   const grants = await db.query(`
     select
+      has_table_privilege('anon', 'public.viva_foods', 'SELECT') as anon_select,
+      has_table_privilege('anon', 'public.viva_foods', 'INSERT') as anon_insert,
       has_table_privilege('authenticated', 'public.viva_foods', 'SELECT') as auth_select,
       has_table_privilege('authenticated', 'public.viva_foods', 'INSERT') as auth_insert,
       has_table_privilege('authenticated', 'public.viva_foods', 'UPDATE') as auth_update,
@@ -403,6 +405,8 @@ await check("17. RPCs de cache usam SECURITY INVOKER e não ampliam privilégios
       has_table_privilege('service_role', 'public.viva_foods', 'DELETE') as service_delete
   `);
   const g = grants.rows[0];
+  equal(g.anon_select, false, "anon não deve ler o cache");
+  equal(g.anon_insert, false, "anon não deve inserir no cache");
   equal(g.auth_select, true, "authenticated deve ler o cache");
   equal(g.auth_insert, false, "authenticated não deve inserir direto");
   equal(g.auth_update, false, "authenticated não deve atualizar direto");
