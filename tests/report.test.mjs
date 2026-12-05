@@ -24,6 +24,10 @@ function request(body, headers = {}) {
 
 let insertMode = "ok";
 let inserted = null;
+let quotaMode = "ok";
+let quotaCalls = 0;
+let quotaAuth = "";
+let quotaBody = "";
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (url, options = {}) => {
   const target = String(url);
@@ -32,6 +36,15 @@ globalThis.fetch = async (url, options = {}) => {
     return token === "Bearer invalid"
       ? { ok: false, json: async () => ({}) }
       : { ok: true, json: async () => ({ id: "user-test" }) };
+  }
+  if (target.includes("/rest/v1/rpc/viva_consume_report_quota")) {
+    quotaCalls += 1;
+    quotaAuth = options.headers.Authorization;
+    quotaBody = options.body;
+    if (quotaMode === "fail") return { ok: false, status: 503 };
+    if (quotaMode === "invalid") return { ok: true, json: async () => ({}) };
+    if (quotaMode === "limited") return { ok: true, json: async () => [{ allowed: false, retry_after: 120 }] };
+    return { ok: true, json: async () => [{ allowed: true, retry_after: 60 }] };
   }
   if (target.includes("/rest/v1/viva_reports")) {
     inserted = JSON.parse(options.body);
@@ -58,6 +71,75 @@ await check("JWT inválido é recusado", async () => {
   const res = response();
   await handler(request({ question: "teste" }, { authorization: "Bearer invalid" }), res);
   assert(res.statusCode === 401, `status ${res.statusCode}`);
+});
+
+await check("cota é consultada antes de gravar e usa o JWT do usuário", async () => {
+  inserted = null;
+  quotaCalls = 0;
+  quotaAuth = "";
+  quotaBody = "";
+  const res = response();
+  await handler(request({ question: "teste", context: {} }), res);
+  assert(res.statusCode === 200, `status ${res.statusCode}`);
+  assert(quotaCalls === 1, "a RPC de cota deve ser chamada uma vez");
+  assert(quotaAuth === "Bearer token", "a cota deve usar o JWT do usuário");
+  assert(quotaBody === "{}", "a cota não deve receber a pergunta ou o contexto");
+});
+
+await check("cota esgotada responde 429 com Retry-After", async () => {
+  inserted = null;
+  quotaMode = "limited";
+  try {
+    const res = response();
+    await handler(request({ question: "teste", context: {} }), res);
+    assert(res.statusCode === 429, `status ${res.statusCode}`);
+    assert(res.body.error === "rate_limited", "erro");
+    assert(res.headers["retry-after"] === "120", "Retry-After");
+    assert(inserted === null, "não deveria gravar");
+  } finally {
+    quotaMode = "ok";
+  }
+});
+
+await check("cota é consumida antes da validação do corpo", async () => {
+  inserted = null;
+  quotaMode = "limited";
+  try {
+    const res = response();
+    await handler(request(null), res);
+    assert(res.statusCode === 429, `status ${res.statusCode}`);
+    assert(inserted === null, "não deveria gravar");
+  } finally {
+    quotaMode = "ok";
+  }
+});
+
+await check("falha da RPC de cota responde 503 sem gravar", async () => {
+  inserted = null;
+  quotaMode = "fail";
+  try {
+    const res = response();
+    await handler(request({ question: "teste", context: {} }), res);
+    assert(res.statusCode === 503, `status ${res.statusCode}`);
+    assert(res.body.error === "rate_limit_unavailable", "erro");
+    assert(inserted === null, "não deveria gravar");
+  } finally {
+    quotaMode = "ok";
+  }
+});
+
+await check("resposta inválida da cota responde 503 sem gravar", async () => {
+  inserted = null;
+  quotaMode = "invalid";
+  try {
+    const res = response();
+    await handler(request({ question: "teste", context: {} }), res);
+    assert(res.statusCode === 503, `status ${res.statusCode}`);
+    assert(res.body.error === "rate_limit_unavailable", "erro");
+    assert(inserted === null, "não deveria gravar");
+  } finally {
+    quotaMode = "ok";
+  }
 });
 
 await check("relatório válido é gravado com o usuário do JWT", async () => {
@@ -255,4 +337,4 @@ if (failed) {
   console.error(`\n${failed} falha(s).`);
   process.exit(1);
 }
-console.log("\n16 verificações ok, 0 falha(s).");
+console.log("\n21 verificações ok, 0 falha(s).");
