@@ -1,4 +1,4 @@
-const VERSION = "viva-v2.24.2";
+const VERSION = "viva-v2.24.3";
 const SHELL = [
   "./",
   "./index.html",
