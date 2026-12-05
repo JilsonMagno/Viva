@@ -27,6 +27,7 @@ const C = "33333333-3333-4333-8333-333333333333";
 const D = "44444444-4444-4444-8444-444444444444";
 const E = "55555555-5555-4555-8555-555555555555";
 const F = "66666666-6666-4666-8666-666666666666";
+const G = "77777777-7777-4777-8777-777777777777";
 const IP1 = "a".repeat(64);
 const IP2 = "b".repeat(64);
 const IP3 = "c".repeat(64);
@@ -319,6 +320,22 @@ await check("15. cota global é atômica, para em 100 e reinicia na virada", asy
   const afterRollover = await consume(randomUUID(), "1".repeat(64));
   assert(afterRollover.allowed === true, "a virada do minuto deve liberar a cota global");
   assert(await globalHits() === 1, "a nova janela deve começar em 1");
+});
+
+await check("16. virada da janela de 10 minutos libera o usuário", async () => {
+  for (let i = 0; i < 5; i += 1) {
+    await asService();
+    const row = await consume(G);
+    assert(row.allowed === true, `chamada ${i + 1} deveria ser permitida`);
+  }
+  await asService();
+  const blocked = await consume(G);
+  assert(blocked.allowed === false, "a 6ª chamada deveria ser bloqueada");
+
+  await resetTenMinute(G);
+  await asService();
+  const afterRollover = await consume(G);
+  assert(afterRollover.allowed === true, "a virada dos 10 minutos deve liberar o usuário");
 });
 
 await db.close();
