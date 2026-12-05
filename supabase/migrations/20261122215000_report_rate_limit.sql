@@ -1,7 +1,7 @@
 -- Rate limit durável do endpoint /api/report.
 -- Contadores ficam no Postgres, não na memória da função serverless.
--- A tabela não é acessível por anon/authenticated; a RPC usa auth.uid() e
--- aplica cotas por usuário e uma cota global.
+-- A tabela e a RPC são restritas ao service_role: usuários não podem
+-- consumir a cota global chamando a RPC diretamente.
 
 create table if not exists public.viva_report_rate_limits (
   bucket text primary key,
@@ -28,14 +28,16 @@ create policy viva_report_rate_limits_service on public.viva_report_rate_limits
   using (true)
   with check (true);
 
-create or replace function public.viva_consume_report_quota()
+-- Remove a assinatura antiga, caso uma versão anterior tenha sido aplicada.
+drop function if exists public.viva_consume_report_quota();
+
+create or replace function public.viva_consume_report_quota(p_user_id uuid)
 returns table (allowed boolean, retry_after integer)
 language plpgsql
 security definer
 set search_path = public, pg_temp
 as $$
 declare
-  uid uuid := auth.uid();
   now_ts timestamptz;
   minute_start timestamptz;
   day_start timestamptz;
@@ -44,8 +46,8 @@ declare
   global_minute integer;
   wait_seconds integer := 60;
 begin
-  if uid is null then
-    raise exception 'not_authenticated' using errcode = '28000';
+  if p_user_id is null then
+    raise exception 'missing_user' using errcode = '22023';
   end if;
 
   now_ts := clock_timestamp();
@@ -53,14 +55,14 @@ begin
   day_start := date_trunc('day', now_ts);
 
   insert into public.viva_report_rate_limits as limits (bucket, window_start, hits)
-  values ('user:' || uid::text || ':minute', minute_start, 1)
+  values ('user:' || p_user_id::text || ':minute', minute_start, 1)
   on conflict (bucket) do update
     set hits = case when limits.window_start < excluded.window_start then 1 else limits.hits + 1 end,
         window_start = case when limits.window_start < excluded.window_start then excluded.window_start else limits.window_start end
   returning limits.hits into user_minute;
 
   insert into public.viva_report_rate_limits as limits (bucket, window_start, hits)
-  values ('user:' || uid::text || ':day', day_start, 1)
+  values ('user:' || p_user_id::text || ':day', day_start, 1)
   on conflict (bucket) do update
     set hits = case when limits.window_start < excluded.window_start then 1 else limits.hits + 1 end,
         window_start = case when limits.window_start < excluded.window_start then excluded.window_start else limits.window_start end
@@ -101,6 +103,6 @@ begin
 end;
 $$;
 
-alter function public.viva_consume_report_quota() owner to service_role;
-revoke all on function public.viva_consume_report_quota() from public, anon, authenticated, service_role;
-grant execute on function public.viva_consume_report_quota() to authenticated;
+alter function public.viva_consume_report_quota(uuid) owner to service_role;
+revoke all on function public.viva_consume_report_quota(uuid) from public, anon, authenticated, service_role;
+grant execute on function public.viva_consume_report_quota(uuid) to service_role;
