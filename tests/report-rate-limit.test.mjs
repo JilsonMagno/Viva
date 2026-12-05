@@ -23,6 +23,13 @@ async function check(name, fn) {
 const A = "11111111-1111-4111-8111-111111111111";
 const B = "22222222-2222-4222-8222-222222222222";
 const C = "33333333-3333-4333-8333-333333333333";
+const D = "44444444-4444-4444-8444-444444444444";
+const E = "55555555-5555-4555-8555-555555555555";
+const F = "66666666-6666-4666-8666-666666666666";
+const IP1 = "a".repeat(64);
+const IP2 = "b".repeat(64);
+const IP3 = "c".repeat(64);
+const IP4 = "d".repeat(64);
 
 const db = new PGlite();
 const migrations = fs.readdirSync("supabase/migrations")
@@ -45,8 +52,9 @@ await db.exec(`
 `);
 
 for (const migration of migrations) await db.exec(fs.readFileSync(`supabase/migrations/${migration}`, "utf8"));
-await db.query("insert into auth.users (id, email) values ($1, $2), ($3, $4), ($5, $6)", [
-  A, "ana@example.test", B, "bruno@example.test", C, "carla@example.test"
+await db.query("insert into auth.users (id, email) values ($1, $2), ($3, $4), ($5, $6), ($7, $8), ($9, $10), ($11, $12)", [
+  A, "ana@example.test", B, "bruno@example.test", C, "carla@example.test",
+  D, "diego@example.test", E, "elisa@example.test", F, "felipe@example.test"
 ]);
 
 async function asUser(id) {
@@ -60,8 +68,8 @@ async function asService() {
   await db.exec("set role service_role");
 }
 
-async function consume(id) {
-  const result = await db.query("select * from public.viva_consume_report_quota($1)", [id]);
+async function consume(id, ipHash = null) {
+  const result = await db.query("select * from public.viva_consume_report_quota($1, $2)", [id, ipHash]);
   return result.rows[0];
 }
 
@@ -70,6 +78,29 @@ async function resetMinute(id) {
   await db.query(
     "update public.viva_report_rate_limits set window_start = now() - interval '2 minutes' where bucket = $1",
     [`user:${id}:minute`]
+  );
+}
+
+async function resetUserWindows(id) {
+  await db.exec("reset role");
+  await db.query(
+    "update public.viva_report_rate_limits set window_start = now() - interval '1 day' where bucket in ($1, $2)",
+    [`user:${id}:minute`, `user:${id}:day`]
+  );
+}
+
+async function resetIpMinute(hash) {
+  await db.exec("reset role");
+  await db.query(
+    "update public.viva_report_rate_limits set window_start = now() - interval '2 minutes' where bucket = $1",
+    [`ip:${hash}:minute`]
+  );
+}
+
+async function resetGlobalMinute() {
+  await db.exec("reset role");
+  await db.query(
+    "update public.viva_report_rate_limits set window_start = now() - interval '2 minutes' where bucket = 'global:minute'"
   );
 }
 
@@ -179,6 +210,68 @@ await check("8. linhas antigas são removidas pela própria RPC", async () => {
   await db.exec("reset role");
   const result = await db.query("select count(*)::int as n from public.viva_report_rate_limits where bucket = 'old:bucket'");
   assert(result.rows[0].n === 0, "bucket antigo deve ser removido");
+});
+
+await resetGlobalMinute();
+
+await check("9. cota por IP: 10 permitidos, 11º bloqueado e virada de minuto libera", async () => {
+  for (let i = 1; i <= 10; i += 1) {
+    await resetUserWindows(D);
+    await asService();
+    const row = await consume(D, IP1);
+    assert(row.allowed === true, `chamada de IP ${i} deveria ser permitida`);
+  }
+  await resetUserWindows(D);
+  await asService();
+  const blocked = await consume(D, IP1);
+  assert(blocked.allowed === false, "a 11ª chamada do mesmo IP deveria ser bloqueada");
+
+  await resetUserWindows(D);
+  await resetIpMinute(IP1);
+  await asService();
+  const afterRollover = await consume(D, IP1);
+  assert(afterRollover.allowed === true, "a virada do minuto deve liberar o IP");
+});
+
+await check("10. cota diária por IP: 50 permitidos e o 51º bloqueado", async () => {
+  for (let i = 1; i <= 50; i += 1) {
+    await resetUserWindows(E);
+    await resetIpMinute(IP2);
+    await asService();
+    const row = await consume(E, IP2);
+    assert(row.allowed === true, `chamada diária de IP ${i} deveria ser permitida`);
+  }
+  await resetUserWindows(E);
+  await resetIpMinute(IP2);
+  await asService();
+  const blocked = await consume(E, IP2);
+  assert(blocked.allowed === false, "a 51ª chamada diária do mesmo IP deveria ser bloqueada");
+});
+
+await check("11. cota de um IP não bloqueia outro IP", async () => {
+  await resetUserWindows(E);
+  await asService();
+  const row = await consume(E, IP3);
+  assert(row.allowed === true, "outro IP deve ter cota independente");
+});
+
+await check("12. hash de IP inválido é recusado", async () => {
+  await asService();
+  let code = "";
+  try {
+    await consume(D, "not-a-valid-hash");
+  } catch (error) {
+    code = error.code;
+  }
+  assert(code === "22023", `código ${code}`);
+});
+
+await check("13. concorrência: 12 chamadas simultâneas não passam de 5 por usuário", async () => {
+  await resetUserWindows(F);
+  await asService();
+  const rows = await Promise.all(Array.from({ length: 12 }, () => consume(F, IP4)));
+  const allowed = rows.filter((row) => row.allowed === true).length;
+  assert(allowed === 5, `permitidas ${allowed}`);
 });
 
 await db.close();
