@@ -2,11 +2,13 @@ export const config = { maxDuration: 30 };
 
 const SUPABASE_URL = process.env.SUPABASE_URL || "https://fmkmrrqseijcgcawqzoj.supabase.co";
 const SUPABASE_KEY = process.env.SUPABASE_ANON_KEY || "sb_publishable__fM5rGKVNvICUJCoAJL6Jg_xZHtp9ES";
+const SUPABASE_SERVICE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
 const SOURCE = "Open Food Facts";
 const CACHE_TTL = 10 * 60_000;
 const FOOD_CACHE_TTL = 180 * 24 * 60 * 60_000;
 const RATE_LIMIT = 20;
 const RATE_WINDOW = 60_000;
+const USER_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CACHE = new Map();
 const RATE = new Map();
 
@@ -81,6 +83,9 @@ function rateLimited(userId) {
     return false;
   }
   entry.count += 1;
+  if (RATE.size > 500) {
+    for (const [key, value] of RATE) if (now - value.start > RATE_WINDOW) RATE.delete(key);
+  }
   return entry.count > RATE_LIMIT;
 }
 
@@ -190,6 +195,14 @@ function supabaseHeaders(auth) {
   return { apikey: SUPABASE_KEY, Authorization: auth, "Content-Type": "application/json" };
 }
 
+function serviceHeaders() {
+  return {
+    apikey: SUPABASE_SERVICE_KEY,
+    Authorization: `Bearer ${SUPABASE_SERVICE_KEY}`,
+    "Content-Type": "application/json"
+  };
+}
+
 async function readFoodCache(name, auth) {
   try {
     const url = `${SUPABASE_URL}/rest/v1/viva_foods?query=eq.${encodeURIComponent(name)}&select=query,food,found,source,source_url,updated_at&limit=1`;
@@ -208,11 +221,12 @@ async function readFoodCache(name, auth) {
   }
 }
 
-async function saveFoodCache(name, food, auth) {
+async function saveFoodCache(name, food) {
+  if (!SUPABASE_SERVICE_KEY) return;
   try {
     await fetch(`${SUPABASE_URL}/rest/v1/rpc/viva_save_food`, {
       method: "POST",
-      headers: supabaseHeaders(auth),
+      headers: serviceHeaders(),
       body: JSON.stringify({
         p_query: name,
         p_food: food,
@@ -227,10 +241,11 @@ async function saveFoodCache(name, food, auth) {
   }
 }
 
-function touchFoodCache(name, auth) {
+function touchFoodCache(name) {
+  if (!SUPABASE_SERVICE_KEY) return;
   fetch(`${SUPABASE_URL}/rest/v1/rpc/viva_touch_food`, {
     method: "POST",
-    headers: supabaseHeaders(auth),
+    headers: serviceHeaders(),
     body: JSON.stringify({ p_query: name }),
     signal: AbortSignal.timeout(4000)
   }).catch(() => {});
@@ -253,18 +268,23 @@ export default async function handler(req, res) {
   const auth = req.headers.authorization || "";
   if (!auth.startsWith("Bearer ")) return json(res, 401, { error: "unauthorized" });
 
-  let userId = "anon";
+  let user = null;
   try {
     const userRes = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
       headers: { apikey: SUPABASE_KEY, Authorization: auth }
     });
     if (!userRes.ok) return json(res, 401, { error: "unauthorized" });
-    const user = await userRes.json().catch(() => null);
-    userId = user?.id || "anon";
+    user = await userRes.json().catch(() => null);
   } catch {
     return json(res, 503, { error: "supabase_unavailable" });
   }
-  if (rateLimited(userId)) return json(res, 429, { error: "rate_limited" });
+  if (!USER_ID_RE.test(String(user?.id || ""))) {
+    return json(res, 401, { error: "unauthorized" });
+  }
+  if (rateLimited(user.id)) {
+    res.setHeader("Retry-After", "60");
+    return json(res, 429, { error: "rate_limited" });
+  }
 
   let body = req.body;
   if (typeof body === "string") {
@@ -282,7 +302,7 @@ export default async function handler(req, res) {
   if (persisted && !persisted.stale) {
     const food = cachedFood(persisted.row);
     if (food) {
-      touchFoodCache(name, auth);
+      touchFoodCache(name);
       return json(res, 200, { found: true, food });
     }
   }
@@ -301,14 +321,14 @@ export default async function handler(req, res) {
       const oldest = [...CACHE.entries()].sort((a, b) => a[1].at - b[1].at)[0];
       if (oldest) CACHE.delete(oldest[0]);
     }
-    await saveFoodCache(name, food, auth);
+    await saveFoodCache(name, food);
     return json(res, 200, { found: true, food });
   }
 
   if (persisted?.row?.found) {
     const staleFood = cachedFood(persisted.row);
     if (staleFood) {
-      touchFoodCache(name, auth);
+      touchFoodCache(name);
       return json(res, 200, { found: true, food: staleFood });
     }
   }

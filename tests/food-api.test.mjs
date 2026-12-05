@@ -1,6 +1,11 @@
+import fs from "node:fs";
 let failed = 0;
+let passed = 0;
 function check(name, fn) {
-  return Promise.resolve().then(fn).then(() => console.log(`ok  ${name}`)).catch((error) => {
+  return Promise.resolve().then(fn).then(() => {
+    passed += 1;
+    console.log(`ok  ${name}`);
+  }).catch((error) => {
     failed += 1;
     console.error(`FAIL ${name}\n     ${error.message}`);
   });
@@ -22,18 +27,29 @@ function request(body, headers = {}) {
   return { method: "POST", headers: { authorization: "Bearer token", ...headers }, body };
 }
 
+const USER_ID = "11111111-1111-1111-1111-111111111111";
 const calls = [];
 const cacheStore = new Map();
+let saveAuth = null;
+let saveCalls = 0;
+let touchAuth = null;
+let authMode = "ok";
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (url, options = {}) => {
   const target = String(url);
-  if (target.includes("/auth/v1/user")) return { ok: true, json: async () => ({ id: "user-test" }) };
+  if (target.includes("/auth/v1/user")) {
+    if (authMode === "invalid") return { ok: false, status: 401 };
+    if (authMode === "no-id") return { ok: true, json: async () => ({}) };
+    return { ok: true, json: async () => ({ id: USER_ID }) };
+  }
   if (target.includes("/rest/v1/viva_foods?")) {
     const query = new URL(target).searchParams.get("query")?.replace(/^eq\./, "");
     const row = cacheStore.get(query);
     return { ok: true, json: async () => (row ? [row] : []) };
   }
   if (target.includes("/rest/v1/rpc/viva_save_food")) {
+    saveCalls += 1;
+    saveAuth = options.headers.Authorization;
     const body = JSON.parse(options.body);
     cacheStore.set(body.p_query, {
       query: body.p_query,
@@ -45,7 +61,10 @@ globalThis.fetch = async (url, options = {}) => {
     });
     return { ok: true, json: async () => ({}) };
   }
-  if (target.includes("/rest/v1/rpc/viva_touch_food")) return { ok: true, json: async () => ({}) };
+  if (target.includes("/rest/v1/rpc/viva_touch_food")) {
+    touchAuth = options.headers.Authorization;
+    return { ok: true, json: async () => ({}) };
+  }
   calls.push(target);
   const query = new URL(target).searchParams.get("search_terms");
   if (query === "esfihas") return { ok: true, json: async () => ({ products: [] }) };
@@ -96,6 +115,7 @@ globalThis.fetch = async (url, options = {}) => {
   };
 };
 
+process.env.SUPABASE_SERVICE_ROLE_KEY = "service-role-test";
 const { default: handler } = await import("../api/food.mjs?food-test");
 
 await check("GET informa a fonte", async () => {
@@ -111,6 +131,42 @@ await check("POST sem JWT é recusado", async () => {
   await handler({ method: "POST", headers: {}, body: { name: "esfiha" } }, res);
   assert(res.statusCode === 401, `status ${res.statusCode}`);
   assert(res.body.error === "unauthorized", "erro");
+});
+
+await check("JWT inválido é recusado", async () => {
+  authMode = "invalid";
+  try {
+    const res = response();
+    await handler(request({ name: "esfiha" }), res);
+    assert(res.statusCode === 401, `status ${res.statusCode}`);
+    assert(res.body.error === "unauthorized", "erro");
+  } finally {
+    authMode = "ok";
+  }
+});
+
+await check("resposta de usuário sem id é recusada", async () => {
+  authMode = "no-id";
+  try {
+    const res = response();
+    await handler(request({ name: "esfiha" }), res);
+    assert(res.statusCode === 401, `status ${res.statusCode}`);
+    assert(res.body.error === "unauthorized", "erro");
+  } finally {
+    authMode = "ok";
+  }
+});
+
+await check("limite por usuário responde 429 com Retry-After", async () => {
+  const { default: limitedHandler } = await import("../api/food.mjs?food-rate-test");
+  let last = null;
+  for (let index = 0; index < 21; index += 1) {
+    last = response();
+    await limitedHandler(request({ name: `rate test ${index}` }), last);
+  }
+  assert(last.statusCode === 429, `status ${last.statusCode}`);
+  assert(last.body.error === "rate_limited", "erro");
+  assert(last.headers["retry-after"] === "60", "Retry-After");
 });
 
 await check("nome vazio é recusado", async () => {
@@ -133,6 +189,7 @@ await check("alimento encontrado usa valores por 100 g", async () => {
   assert(res.body.food.source === "Open Food Facts", "fonte");
   assert(calls.length === 1, "uma busca");
   assert(calls[0].includes("search_terms=esfiha"), "termo pesquisado");
+  assert(saveAuth === "Bearer service-role-test", "cache deve usar credencial de servidor");
 });
 
 await check("plural é padronizado para o singular", async () => {
@@ -177,6 +234,7 @@ await check("segunda busca usa a tabela de cache", async () => {
   assert(second.statusCode === 200, `segunda busca ${second.statusCode}`);
   assert(second.body.food.name === "Esfiha de carne", "nome veio do cache");
   assert(calls.length === afterFirst, "não deveria consultar o Open Food Facts de novo");
+  assert(touchAuth === "Bearer service-role-test", "contagem do cache deve usar credencial de servidor");
 });
 
 await check("sem resultado devolve 404", async () => {
@@ -201,9 +259,32 @@ await check("produto sem macros completos é ignorado", async () => {
   assert(res.body.found === false, "found");
 });
 
+await check("sem service role, a busca funciona mas não grava no cache", async () => {
+  const previous = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const { default: handlerNoService } = await import("../api/food.mjs?food-no-service");
+  const before = saveCalls;
+  const res = response();
+  await handlerNoService(request({ name: "esfiha cache off" }), res);
+  if (previous === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+  else process.env.SUPABASE_SERVICE_ROLE_KEY = previous;
+  assert(res.statusCode === 200, `status ${res.statusCode}`);
+  assert(res.body.found === true, "busca deve continuar funcionando");
+  assert(saveCalls === before, "não deveria gravar no cache sem service role");
+});
+
+await check("nenhuma credencial de serviço aparece nos arquivos do navegador", async () => {
+  const root = new URL("..", import.meta.url);
+  for (const file of ["config.js", "index.html", "app.js", "sw.js"]) {
+    const text = fs.readFileSync(new URL(file, root), "utf8");
+    assert(!text.includes("SUPABASE_SERVICE_ROLE_KEY"), `${file} não deve expor SUPABASE_SERVICE_ROLE_KEY`);
+    assert(!text.includes("SUPABASE_SERVICE_KEY"), `${file} não deve expor SUPABASE_SERVICE_KEY`);
+  }
+});
+
 globalThis.fetch = originalFetch;
 if (failed) {
   console.error(`\n${failed} falha(s).`);
   process.exit(1);
 }
-console.log("\n11 verificações ok, 0 falha(s).");
+  console.log(`\n${passed} verificações ok, 0 falha(s).`);

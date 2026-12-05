@@ -53,6 +53,12 @@ async function asAnon() {
   await db.query("select set_config('request.jwt.claims', '', false)");
 }
 
+async function asService() {
+  await db.exec("reset role");
+  await db.exec("set role service_role");
+  await db.query("select set_config('request.jwt.claims', $1, false)", [JSON.stringify({ role: "service_role" })]);
+}
+
 async function asAnonymous(id) {
   await db.exec("reset role");
   await db.exec("set role authenticated");
@@ -69,12 +75,16 @@ console.log("\nRLS da Viva (Postgres real via PGlite)\n");
 await db.exec(`
   create role anon nologin;
   create role authenticated nologin;
+  create role service_role nologin bypassrls;
   create schema auth;
   create table auth.users (id uuid primary key, email text);
   create function auth.uid() returns uuid language sql stable as $$
     select (nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub')::uuid
   $$;
-  grant usage on schema public to anon, authenticated;
+  create function auth.role() returns text language sql stable as $$
+    select coalesce(nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'role', '')
+  $$;
+  grant usage on schema public to anon, authenticated, service_role;
 `);
 
 try {
@@ -293,8 +303,27 @@ await check("14. usuário autenticado lê o cache, mas não escreve direto na ta
   assert(updateDenied, "update direto deveria ser negado");
 });
 
-await check("15. RPC grava, atualiza e conta o uso do cache", async () => {
+await check("15. usuário autenticado não executa as RPCs de escrita do cache", async () => {
   await asUser(A);
+  let saveDenied = false;
+  try {
+    await db.query("select public.viva_save_food('chia', '{\"name\":\"Chia\",\"kcal\":455,\"protein\":17.9,\"carbs\":9.8,\"fat\":31}'::jsonb, true, 'Open Food Facts', null)");
+  } catch (error) {
+    saveDenied = error.code === "42501";
+  }
+  assert(saveDenied, "viva_save_food deveria negar authenticated");
+
+  let touchDenied = false;
+  try {
+    await db.query("select public.viva_touch_food('big mac')");
+  } catch (error) {
+    touchDenied = error.code === "42501";
+  }
+  assert(touchDenied, "viva_touch_food deveria negar authenticated");
+});
+
+await check("16. service_role grava, atualiza e conta o uso do cache", async () => {
+  await asService();
   const chia = JSON.stringify({ name: "Chia", kcal: 455, protein: 17.9, carbs: 9.8, fat: 31, servingGrams: 250 });
   await db.query("select public.viva_save_food($1, $2::jsonb, true, $3, $4)", ["chia", chia, "Open Food Facts", "https://world.openfoodfacts.org/product/2"]);
   const saved = await db.query("select food, found, source_url from public.viva_foods where query = 'chia'");
@@ -337,6 +366,63 @@ await check("15. RPC grava, atualiza e conta o uso do cache", async () => {
     invalidUrl = error.code === "22023";
   }
   assert(invalidUrl, "URL fora de http(s) deveria ser recusada");
+});
+
+await check("17. RPCs de cache usam SECURITY INVOKER e não ampliam privilégios", async () => {
+  await asPostgres();
+  const result = await db.query(`
+    select p.proname, p.prosecdef, p.proconfig, pg_get_userbyid(p.proowner) as owner,
+      has_function_privilege('anon', p.oid, 'EXECUTE') as anon_exec,
+      has_function_privilege('authenticated', p.oid, 'EXECUTE') as auth_exec,
+      has_function_privilege('service_role', p.oid, 'EXECUTE') as service_exec
+    from pg_proc p
+    where p.pronamespace = 'public'::regnamespace
+      and p.proname in ('viva_save_food', 'viva_touch_food')
+    order by p.proname
+  `);
+  equal(result.rows.length, 2, "as duas RPCs devem existir");
+  for (const row of result.rows) {
+    equal(row.prosecdef, false, `${row.proname} não deve ser SECURITY DEFINER`);
+    assert(row.owner !== "service_role", `${row.proname} não deve pertencer ao service_role`);
+    assert((row.proconfig || []).some((item) => item.startsWith("search_path=public")), `${row.proname} deve fixar search_path`);
+    equal(row.anon_exec, false, `${row.proname} não deve ser executável por anon`);
+    equal(row.auth_exec, false, `${row.proname} não deve ser executável por authenticated`);
+    equal(row.service_exec, true, `${row.proname} deve ser executável por service_role`);
+  }
+
+  const grants = await db.query(`
+    select
+      has_table_privilege('anon', 'public.viva_foods', 'SELECT') as anon_select,
+      has_table_privilege('anon', 'public.viva_foods', 'INSERT') as anon_insert,
+      has_table_privilege('authenticated', 'public.viva_foods', 'SELECT') as auth_select,
+      has_table_privilege('authenticated', 'public.viva_foods', 'INSERT') as auth_insert,
+      has_table_privilege('authenticated', 'public.viva_foods', 'UPDATE') as auth_update,
+      has_table_privilege('authenticated', 'public.viva_foods', 'DELETE') as auth_delete,
+      has_table_privilege('service_role', 'public.viva_foods', 'SELECT') as service_select,
+      has_table_privilege('service_role', 'public.viva_foods', 'INSERT') as service_insert,
+      has_table_privilege('service_role', 'public.viva_foods', 'UPDATE') as service_update,
+      has_table_privilege('service_role', 'public.viva_foods', 'DELETE') as service_delete
+  `);
+  const g = grants.rows[0];
+  equal(g.anon_select, false, "anon não deve ler o cache");
+  equal(g.anon_insert, false, "anon não deve inserir no cache");
+  equal(g.auth_select, true, "authenticated deve ler o cache");
+  equal(g.auth_insert, false, "authenticated não deve inserir direto");
+  equal(g.auth_update, false, "authenticated não deve atualizar direto");
+  equal(g.auth_delete, false, "authenticated não deve apagar direto");
+  equal(g.service_select, true, "service_role deve ler o cache");
+  equal(g.service_insert, true, "service_role deve inserir pelo RPC");
+  equal(g.service_update, true, "service_role deve atualizar pelo RPC");
+  equal(g.service_delete, false, "service_role não precisa apagar o cache");
+
+  let postgresDenied = false;
+  await db.query("select set_config('request.jwt.claims', $1, false)", [JSON.stringify({ role: "service_role" })]);
+  try {
+    await db.query("select public.viva_touch_food('big mac')");
+  } catch (error) {
+    postgresDenied = error.code === "42501";
+  }
+  assert(postgresDenied, "claim de service_role não basta: current_user também precisa ser service_role");
 });
 
 await asPostgres();
