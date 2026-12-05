@@ -1852,6 +1852,42 @@ await check("23c. preferência ligada sobrevive a servidor indisponível e logou
   await setConfig({ aiEndpoint: "", aiServer: null });
 });
 
+await check("23d. revogar o consentimento desliga a IA e impede novas chamadas", async () => {
+  await resetAll();
+  const base = demoState();
+  await seed({ ...base, profile: { ...base.profile, aiEnabled: true, aiChoice: "on" } });
+  await setConfig({
+    aiEndpoint: "/api/ai",
+    aiServer: { configured: true, provider: "openai", model: "gpt-4o-mini", vision: false }
+  });
+  const page = await newPage();
+  await login(page, "A");
+  await waitMain(page);
+  await goView(page, "perfil");
+  await page.waitForFunction(() => document.getElementById("ai-server-status").textContent.includes("IA incluída"), { timeout: 5000 });
+  await goView(page, "viva");
+  await send(page, "qual a melhor fruta?");
+  await waitChat(page, "Resposta do servidor de teste.");
+  equal((await getState()).lastAI?.question, "qual a melhor fruta?", "primeira chamada deveria usar a IA consentida");
+  await goView(page, "perfil");
+  await page.click("#pf-ai");
+  const row = await waitFor(async () => {
+    const current = await rowFor(USER_A.id);
+    return current?.data.profile.aiEnabled === false ? current : null;
+  });
+  equal(row.data.profile.aiChoice, "off", "revogação deveria registrar off");
+  await goView(page, "viva");
+  await send(page, "o que é uma dieta equilibrada?");
+  await waitChat(page, "A IA está disponível, mas está desligada");
+  equal((await getState()).lastAI?.question, "qual a melhor fruta?", "não deveria chamar a IA depois da revogação");
+  await page.reload({ waitUntil: "networkidle0" });
+  await waitMain(page);
+  await goView(page, "perfil");
+  assert(!(await page.$eval("#pf-ai", (element) => element.checked)), "revogação deveria persistir após recarregar");
+  await page.close();
+  await setConfig({ aiEndpoint: "", aiServer: null });
+});
+
 await check("23. nenhuma exceção de página durante os testes", async () => {
   assert(pageErrors.length === 0, pageErrors.join(" | "));
 });
