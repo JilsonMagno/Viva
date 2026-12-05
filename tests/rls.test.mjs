@@ -71,7 +71,7 @@ async function countRows(where, params = []) {
   return result.rows[0].n;
 }
 
-console.log("\nRLS da Viva (Postgres real via PGlite)\n");
+console.log("\nRLS da Viva (PostgreSQL via PGlite (WASM))\n");
 
 await db.exec(`
   create role anon nologin;
