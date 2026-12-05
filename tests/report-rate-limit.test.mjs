@@ -33,6 +33,15 @@ const IP2 = "b".repeat(64);
 const IP3 = "c".repeat(64);
 const IP4 = "d".repeat(64);
 const IP5 = "e".repeat(64);
+const IP6 = "6".repeat(64);
+const IP7 = "7".repeat(64);
+const IP8 = "8".repeat(64);
+const IP9 = "9".repeat(64);
+const IP10 = "0".repeat(64);
+const IP11 = "1".repeat(64);
+const IP12 = "2".repeat(64);
+const IP13 = "3".repeat(64);
+const IP14 = "4".repeat(64);
 
 const db = new PGlite();
 const migrations = fs.readdirSync("supabase/migrations")
@@ -111,6 +120,20 @@ async function globalHits() {
   await db.exec("reset role");
   const result = await db.query("select hits from public.viva_report_rate_limits where bucket = 'global:minute'");
   return result.rows[0]?.hits ?? 0;
+}
+
+async function bucketHits(bucket) {
+  await db.exec("reset role");
+  const result = await db.query("select hits from public.viva_report_rate_limits where bucket = $1", [bucket]);
+  return result.rows[0]?.hits ?? 0;
+}
+
+async function setWindow(bucket, ago, hits) {
+  await db.exec("reset role");
+  await db.query(
+    "insert into public.viva_report_rate_limits (bucket, window_start, hits) values ($1, now() - $2::interval, $3) on conflict (bucket) do update set window_start = now() - $2::interval, hits = excluded.hits",
+    [bucket, ago, hits]
+  );
 }
 
 async function pinWindow(bucket, hits) {
@@ -196,6 +219,9 @@ await check("4. cota por usuário: 5 permitidos e o 6º bloqueado", async () => 
   }
   const blocked = await consume(A);
   assert(blocked.allowed === false, "a 6ª chamada deveria ser bloqueada");
+  assert(await bucketHits(`user:${A}:10m`) === 5, "a chamada bloqueada não pode incrementar o usuário em 10 min");
+  assert(await bucketHits(`user:${A}:day`) === 5, "a chamada bloqueada não pode incrementar o usuário no dia");
+  assert(await globalHits() === 5, "a chamada bloqueada não pode incrementar o global");
   assert(Number(blocked.retry_after) >= 1, "deve informar retry_after");
 });
 
@@ -262,6 +288,8 @@ await check("9. cota por IP: 10 permitidos, 11º bloqueado e virada de minuto li
   await asService();
   const blocked = await consume(D, IP1);
   assert(blocked.allowed === false, "a 11ª chamada do mesmo IP deveria ser bloqueada");
+  assert(await bucketHits(`user:${D}:10m`) === 0, "bloqueio por IP não pode consumir a cota do usuário");
+  assert(await bucketHits(`ip:${IP1}:minute`) === 10, "a chamada bloqueada não pode incrementar o IP");
   assert(await globalHits() === 10, "chamada bloqueada por IP não pode consumir a cota global");
 
   await resetUserWindows(D);
@@ -287,6 +315,8 @@ await check("10. cota diária por IP: 50 permitidos e o 51º bloqueado", async (
   await asService();
   const blocked = await consume(E, IP2);
   assert(blocked.allowed === false, "a 51ª chamada diária do mesmo IP deveria ser bloqueada");
+  assert(await bucketHits(`user:${E}:10m`) === 0, "bloqueio diário por IP não pode consumir a cota do usuário");
+  assert(await bucketHits(`ip:${IP2}:day`) === 50, "a chamada bloqueada não pode incrementar o IP no dia");
   assert(await globalHits() === 50, "chamadas bloqueadas por IP não podem consumir a cota global");
 });
 
@@ -317,6 +347,8 @@ await check("13. concorrência: 12 chamadas simultâneas não passam de 5 por us
   const rows = await Promise.all(Array.from({ length: 12 }, () => consume(F, IP4)));
   const allowed = rows.filter((row) => row.allowed === true).length;
   assert(allowed === 5, `permitidas ${allowed}`);
+  assert(await bucketHits(`user:${F}:10m`) === 5, "o usuário deve contar apenas as 5 permitidas");
+  assert(await bucketHits(`ip:${IP4}:minute`) === 5, "o IP deve contar apenas as 5 permitidas");
   assert(await globalHits() === 5, "apenas as 5 chamadas permitidas devem consumir a cota global");
 });
 
@@ -372,6 +404,119 @@ await check("16. virada da janela de 10 minutos libera o usuário", async () => 
   await asService();
   const afterRollover = await consume(G);
   assert(afterRollover.allowed === true, "a virada dos 10 minutos deve liberar o usuário");
+});
+
+await check("17. bloqueio por usuário não incrementa nenhum contador", async () => {
+  const user = randomUUID();
+  await pinGlobalWindow(0);
+  await pinUserWindow(user, 5, 5);
+  await pinIpWindow(IP6, 0, 0);
+  await asService();
+  const blocked = await consume(user, IP6);
+  assert(blocked.allowed === false, "a chamada deveria ser bloqueada");
+  assert(await bucketHits(`user:${user}:10m`) === 5, "o usuário em 10 min não pode aumentar");
+  assert(await bucketHits(`user:${user}:day`) === 5, "o usuário no dia não pode aumentar");
+  assert(await bucketHits(`ip:${IP6}:minute`) === 0, "o IP não pode aumentar");
+  assert(await bucketHits(`ip:${IP6}:day`) === 0, "o IP diário não pode aumentar");
+  assert(await globalHits() === 0, "o global não pode aumentar");
+});
+
+await check("18. bloqueio por IP não consome cota do usuário nem global", async () => {
+  const user = randomUUID();
+  await pinGlobalWindow(0);
+  await pinUserWindow(user, 0, 0);
+  await pinIpWindow(IP7, 10, 50);
+  await asService();
+  const blocked = await consume(user, IP7);
+  assert(blocked.allowed === false, "a chamada deveria ser bloqueada pelo IP");
+  assert(await bucketHits(`user:${user}:10m`) === 0, "o usuário em 10 min não pode aumentar");
+  assert(await bucketHits(`user:${user}:day`) === 0, "o usuário no dia não pode aumentar");
+  assert(await bucketHits(`ip:${IP7}:minute`) === 10, "o IP em minuto não pode aumentar");
+  assert(await bucketHits(`ip:${IP7}:day`) === 50, "o IP no dia não pode aumentar");
+  assert(await globalHits() === 0, "o global não pode aumentar");
+});
+
+await check("19. bloqueio global não incrementa usuário, IP nem global", async () => {
+  const user = randomUUID();
+  await pinGlobalWindow(100);
+  await pinUserWindow(user, 0, 0);
+  await pinIpWindow(IP8, 0, 0);
+  await asService();
+  const blocked = await consume(user, IP8);
+  assert(blocked.allowed === false, "a chamada deveria ser bloqueada pelo global");
+  assert(await bucketHits(`user:${user}:10m`) === 0, "o usuário em 10 min não pode aumentar");
+  assert(await bucketHits(`user:${user}:day`) === 0, "o usuário no dia não pode aumentar");
+  assert(await bucketHits(`ip:${IP8}:minute`) === 0, "o IP em minuto não pode aumentar");
+  assert(await bucketHits(`ip:${IP8}:day`) === 0, "o IP no dia não pode aumentar");
+  assert(await globalHits() === 100, "o global não pode aumentar");
+});
+
+await check("20. Retry-After corresponde à janela que bloqueou", async () => {
+  const user10m = randomUUID();
+  await pinGlobalWindow(0);
+  await pinIpWindow(IP9, 0, 0);
+  await setWindow(`user:${user10m}:10m`, "0 seconds", 5);
+  await setWindow(`user:${user10m}:day`, "0 seconds", 0);
+  await asService();
+  const r10m = await consume(user10m, IP9);
+  assert(r10m.allowed === false, "usuário em 10 min deveria bloquear");
+  assert(r10m.retry_after >= 1 && r10m.retry_after <= 600, `retry 10m ${r10m.retry_after}`);
+
+  const userDay = randomUUID();
+  await pinGlobalWindow(0);
+  await pinIpWindow(IP10, 0, 0);
+  await setWindow(`user:${userDay}:10m`, "0 seconds", 0);
+  await setWindow(`user:${userDay}:day`, "0 seconds", 20);
+  await asService();
+  const rDay = await consume(userDay, IP10);
+  assert(rDay.allowed === false, "usuário no dia deveria bloquear");
+  assert(rDay.retry_after >= 1 && rDay.retry_after <= 86400, `retry dia ${rDay.retry_after}`);
+
+  const userIpMinute = randomUUID();
+  await pinGlobalWindow(0);
+  await pinUserWindow(userIpMinute, 0, 0);
+  await setWindow(`ip:${IP11}:minute`, "0 seconds", 10);
+  await setWindow(`ip:${IP11}:day`, "0 seconds", 0);
+  await asService();
+  const rIpMinute = await consume(userIpMinute, IP11);
+  assert(rIpMinute.allowed === false, "IP em minuto deveria bloquear");
+  assert(rIpMinute.retry_after >= 1 && rIpMinute.retry_after <= 60, `retry IP minuto ${rIpMinute.retry_after}`);
+
+  const userIpDay = randomUUID();
+  await pinGlobalWindow(0);
+  await pinUserWindow(userIpDay, 0, 0);
+  await setWindow(`ip:${IP12}:minute`, "0 seconds", 0);
+  await setWindow(`ip:${IP12}:day`, "0 seconds", 50);
+  await asService();
+  const rIpDay = await consume(userIpDay, IP12);
+  assert(rIpDay.allowed === false, "IP no dia deveria bloquear");
+  assert(rIpDay.retry_after >= 1 && rIpDay.retry_after <= 86400, `retry IP dia ${rIpDay.retry_after}`);
+
+  const userGlobal = randomUUID();
+  await pinUserWindow(userGlobal, 0, 0);
+  await pinIpWindow(IP13, 0, 0);
+  await setWindow("global:minute", "0 seconds", 100);
+  await asService();
+  const rGlobal = await consume(userGlobal, IP13);
+  assert(rGlobal.allowed === false, "global deveria bloquear");
+  assert(rGlobal.retry_after >= 1 && rGlobal.retry_after <= 60, `retry global ${rGlobal.retry_after}`);
+  assert(await bucketHits(`user:${userGlobal}:10m`) === 0, "global bloqueado não pode consumir usuário");
+  assert(await bucketHits(`ip:${IP13}:minute`) === 0, "global bloqueado não pode consumir IP");
+});
+
+await check("21. concorrência no mesmo IP: 12 chamadas, 10 permitidas", async () => {
+  const users = Array.from({ length: 12 }, () => randomUUID());
+  await pinGlobalWindow(0);
+  await pinIpWindow(IP14, 0, 0);
+  await asService();
+  const rows = await Promise.all(users.map((id) => consume(id, IP14)));
+  const allowed = rows.filter((row) => row.allowed === true).length;
+  assert(allowed === 10, `permitidas ${allowed}`);
+  assert(await bucketHits(`ip:${IP14}:minute`) === 10, "o IP deve contar somente as permitidas");
+  assert(await globalHits() === 10, "o global deve contar somente as permitidas");
+  let userHits = 0;
+  for (const id of users) userHits += await bucketHits(`user:${id}:10m`);
+  assert(userHits === 10, `soma de usuários ${userHits}`);
 });
 
 await db.close();

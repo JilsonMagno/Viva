@@ -48,7 +48,8 @@ declare
   ip_minute integer;
   ip_day integer;
   global_minute integer;
-  wait_seconds integer := 60;
+  wait_seconds integer := 1;
+  blocked boolean := false;
 begin
   if p_user_id is null then
     raise exception 'missing_user' using errcode = '22023';
@@ -63,32 +64,37 @@ begin
   minute_start := date_trunc('minute', now_ts);
   day_start := date_trunc('day', now_ts);
 
+  delete from public.viva_report_rate_limits
+  where window_start < now_ts - interval '2 days';
+
+  -- Cria/reseta as linhas na mesma ordem em todas as chamadas. O upsert sem
+  -- incremento adquire o lock da linha; a decisão e os incrementos vêm depois.
   insert into public.viva_report_rate_limits as limits (bucket, window_start, hits)
-  values ('user:' || p_user_id::text || ':10m', user_window_start, 1)
+  values ('user:' || p_user_id::text || ':10m', user_window_start, 0)
   on conflict (bucket) do update
-    set hits = case when limits.window_start < excluded.window_start then 1 else limits.hits + 1 end,
+    set hits = case when limits.window_start < excluded.window_start then 0 else limits.hits end,
         window_start = case when limits.window_start < excluded.window_start then excluded.window_start else limits.window_start end
   returning limits.hits into user_window;
 
   insert into public.viva_report_rate_limits as limits (bucket, window_start, hits)
-  values ('user:' || p_user_id::text || ':day', day_start, 1)
+  values ('user:' || p_user_id::text || ':day', day_start, 0)
   on conflict (bucket) do update
-    set hits = case when limits.window_start < excluded.window_start then 1 else limits.hits + 1 end,
+    set hits = case when limits.window_start < excluded.window_start then 0 else limits.hits end,
         window_start = case when limits.window_start < excluded.window_start then excluded.window_start else limits.window_start end
   returning limits.hits into user_day;
 
   if p_ip_hash is not null then
     insert into public.viva_report_rate_limits as limits (bucket, window_start, hits)
-    values ('ip:' || p_ip_hash || ':minute', minute_start, 1)
+    values ('ip:' || p_ip_hash || ':minute', minute_start, 0)
     on conflict (bucket) do update
-      set hits = case when limits.window_start < excluded.window_start then 1 else limits.hits + 1 end,
+      set hits = case when limits.window_start < excluded.window_start then 0 else limits.hits end,
           window_start = case when limits.window_start < excluded.window_start then excluded.window_start else limits.window_start end
     returning limits.hits into ip_minute;
 
     insert into public.viva_report_rate_limits as limits (bucket, window_start, hits)
-    values ('ip:' || p_ip_hash || ':day', day_start, 1)
+    values ('ip:' || p_ip_hash || ':day', day_start, 0)
     on conflict (bucket) do update
-      set hits = case when limits.window_start < excluded.window_start then 1 else limits.hits + 1 end,
+      set hits = case when limits.window_start < excluded.window_start then 0 else limits.hits end,
           window_start = case when limits.window_start < excluded.window_start then excluded.window_start else limits.window_start end
     returning limits.hits into ip_day;
   else
@@ -96,72 +102,78 @@ begin
     ip_day := 0;
   end if;
 
-  -- Chamadas já bloqueadas por usuário/IP não podem consumir a cota global.
-  if user_window > 5 or user_day > 20 or (p_ip_hash is not null and (ip_minute > 10 or ip_day > 50)) then
-    if user_window > 5 then
-      wait_seconds := greatest(
-        wait_seconds,
-        ceil(extract(epoch from (user_window_start + interval '10 minutes' - now_ts)))::integer
-      );
-    end if;
-    if user_day > 20 then
-      wait_seconds := greatest(
-        wait_seconds,
-        ceil(extract(epoch from (day_start + interval '1 day' - now_ts)))::integer
-      );
-    end if;
-    if ip_minute > 10 then
-      wait_seconds := greatest(
-        wait_seconds,
-        ceil(extract(epoch from (minute_start + interval '1 minute' - now_ts)))::integer
-      );
-    end if;
-    if ip_day > 50 then
-      wait_seconds := greatest(
-        wait_seconds,
-        ceil(extract(epoch from (day_start + interval '1 day' - now_ts)))::integer
-      );
-    end if;
+  insert into public.viva_report_rate_limits as limits (bucket, window_start, hits)
+  values ('global:minute', minute_start, 0)
+  on conflict (bucket) do update
+    set hits = case when limits.window_start < excluded.window_start then 0 else limits.hits end,
+        window_start = case when limits.window_start < excluded.window_start then excluded.window_start else limits.window_start end
+  returning limits.hits into global_minute;
 
+  -- Só conta a requisição se ela passa por todos os limites. Uma chamada
+  -- bloqueada pelo IP, por exemplo, não consome a cota do usuário.
+  if user_window + 1 > 5 then
+    blocked := true;
+    wait_seconds := greatest(
+      wait_seconds,
+      ceil(extract(epoch from (user_window_start + interval '10 minutes' - now_ts)))::integer
+    );
+  end if;
+  if user_day + 1 > 20 then
+    blocked := true;
+    wait_seconds := greatest(
+      wait_seconds,
+      ceil(extract(epoch from (day_start + interval '1 day' - now_ts)))::integer
+    );
+  end if;
+  if p_ip_hash is not null and ip_minute + 1 > 10 then
+    blocked := true;
+    wait_seconds := greatest(
+      wait_seconds,
+      ceil(extract(epoch from (minute_start + interval '1 minute' - now_ts)))::integer
+    );
+  end if;
+  if p_ip_hash is not null and ip_day + 1 > 50 then
+    blocked := true;
+    wait_seconds := greatest(
+      wait_seconds,
+      ceil(extract(epoch from (day_start + interval '1 day' - now_ts)))::integer
+    );
+  end if;
+  if global_minute + 1 > 100 then
+    blocked := true;
+    wait_seconds := greatest(
+      wait_seconds,
+      ceil(extract(epoch from (minute_start + interval '1 minute' - now_ts)))::integer
+    );
+  end if;
+
+  if blocked then
     allowed := false;
     retry_after := least(greatest(wait_seconds, 1), 86400);
-
-    delete from public.viva_report_rate_limits
-    where window_start < now_ts - interval '2 days';
-
     return next;
     -- Em funções SETOF/TABLE, RETURN NEXT não encerra a execução; RETURN encerra.
     return;
   end if;
 
-  -- O upsert condicional só incrementa se ainda houver cota global na janela.
-  -- Se não houver linha retornada, a chamada foi bloqueada sem consumir a cota.
-  insert into public.viva_report_rate_limits as limits (bucket, window_start, hits)
-  values ('global:minute', minute_start, 1)
-  on conflict (bucket) do update
-    set hits = case when limits.window_start < excluded.window_start then 1 else limits.hits + 1 end,
-        window_start = case when limits.window_start < excluded.window_start then excluded.window_start else limits.window_start end
-    where limits.window_start < excluded.window_start or limits.hits < 100
-  returning limits.hits into global_minute;
+  update public.viva_report_rate_limits set hits = hits + 1
+  where bucket = 'user:' || p_user_id::text || ':10m';
 
-  if global_minute is null then
-    select hits into global_minute
-    from public.viva_report_rate_limits
-    where bucket = 'global:minute';
+  update public.viva_report_rate_limits set hits = hits + 1
+  where bucket = 'user:' || p_user_id::text || ':day';
 
-    wait_seconds := greatest(
-      wait_seconds,
-      ceil(extract(epoch from (minute_start + interval '1 minute' - now_ts)))::integer
-    );
-    allowed := false;
-  else
-    allowed := true;
+  if p_ip_hash is not null then
+    update public.viva_report_rate_limits set hits = hits + 1
+    where bucket = 'ip:' || p_ip_hash || ':minute';
+
+    update public.viva_report_rate_limits set hits = hits + 1
+    where bucket = 'ip:' || p_ip_hash || ':day';
   end if;
 
-  delete from public.viva_report_rate_limits
-  where window_start < now_ts - interval '2 days';
+  update public.viva_report_rate_limits set hits = hits + 1
+  where bucket = 'global:minute';
 
-  retry_after := least(greatest(wait_seconds, 1), 86400);
+  allowed := true;
+  retry_after := 1;
   return next;
 end;
 $$;
