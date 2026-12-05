@@ -48,7 +48,7 @@ const migrations = fs.readdirSync("supabase/migrations")
   .filter((file) => file.endsWith(".sql"))
   .sort();
 
-console.log("\nRate limit de relatórios (Postgres real via PGlite)\n");
+console.log("\nRate limit de relatórios (PostgreSQL via PGlite (WASM))\n");
 
 await db.exec(`
   create role anon nologin;

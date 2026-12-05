@@ -42,7 +42,7 @@ async function apply(db, names) {
   for (const name of names) await db.exec(fs.readFileSync(new URL(name, dir), "utf8"));
 }
 
-console.log("\nMigrations da Viva (Postgres real via PGlite)\n");
+console.log("\nMigrations da Viva (PostgreSQL via PGlite (WASM))\n");
 
 await check("ordem completa em banco vazio", async () => {
   const db = await fresh();

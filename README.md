@@ -36,9 +36,9 @@ Seis abas, iguais às do app original e do protótipo:
 Os IDs internos antigos (`hoje`, `viva`, `diario`) foram mantidos para não quebrar links diretos; os rótulos visíveis são os seis acima.
 
 Testes:
-- `node tests/rls.test.mjs`: 20 verificações da migração e das regras de acesso, em Postgres real (PGlite), incluindo usuário anônimo, isolamento de relatórios, exclusão atômica e retenção.
+- `node tests/rls.test.mjs`: 20 verificações da migração e das regras de acesso, em PostgreSQL via PGlite (WASM, uma conexão), incluindo usuário anônimo, isolamento de relatórios, exclusão atômica e retenção.
 - `node tests/migrations.test.mjs`: verifica banco vazio, ordem, idempotência, dependências e tabela de relatórios preexistente em PGlite.
-- `node tests/report-rate-limit.test.mjs`: 21 verificações da tabela e da RPC de cota em Postgres real (PGlite): isolamento da tabela, negação para anon/authenticated, 5/10 min e 20/dia por usuário, 10/min e 50/dia por IP, cota global atômica, virada das janelas de 10 min, minuto e dia, hash inválido, limpeza de linhas antigas, 1.000 chamadas bloqueadas por IP sem consumir a cota global, bloqueios que não incrementam nenhum contador, Retry-After por janela e concorrência serializada pelo PGlite.
+- `node tests/report-rate-limit.test.mjs`: 21 verificações da tabela e da RPC de cota em PostgreSQL via PGlite (WASM, concorrência serializada): isolamento da tabela, negação para anon/authenticated, 5/10 min e 20/dia por usuário, 10/min e 50/dia por IP, cota global atômica, virada das janelas de 10 min, minuto e dia, hash inválido, limpeza de linhas antigas, 1.000 chamadas bloqueadas por IP sem consumir a cota global, bloqueios que não incrementam nenhum contador, Retry-After por janela e concorrência serializada pelo PGlite.
 - `node tests/foods.test.mjs`: 8 verificações da base de alimentos (83 itens, fonte/referência, plausibilidade, consistência com a referência oficial e aliases sem colisão).
 - `node tests/ai-proxy.test.mjs`: 14 verificações do proxy `/api/ai`, incluindo chave do servidor, chave do usuário, visão OpenAI, Gemini nativo, modelos gratuitos de Groq/OpenRouter, contexto do usuário, pesquisa web, pergunta pessoal sem pesquisa, tarefa de interpretação de refeição sem pesquisa, recusa de foto no Groq, modelo de visão do OpenRouter e fallback quando o modelo volta vazio.
 - `node tests/research.test.mjs`: 18 verificações da limpeza da consulta, do filtro de pesquisa e da relevância das fontes.
@@ -347,7 +347,7 @@ Valores de rótulos de produtos industrializados podem variar. A base serve para
 - A base tem 83 alimentos, com valores por 100 g da TACO 4ª ed. (NEPA/UNICAMP) e do USDA FoodData Central. As 3 preparações compostas usam estimativas e aparecem como tal. Rótulos de produtos industrializados podem variar. Confira a embalagem quando ela existir.
 - As metas são estimativas padrão (Mifflin-St Jeor com fator de atividade 1,5). Não substituem orientação de nutricionista ou médico.
 - A IA do servidor tem limite de 30 perguntas/min por usuário; a cota do provedor é do dono. A chave própria usa a cota do provedor do usuário.
-- O endpoint de relatórios tem cota durável de 5/10 min e 20/dia por usuário, além de 100/min global. O limite é aplicado no Postgres, não apenas na instância serverless; a RPC de cota é service_role-only.
+- O endpoint de relatórios tem cota durável de 5/10 min e 20/dia por usuário, 10/min e 50/dia por IP e 100/min global. O limite é aplicado no Postgres, não apenas na instância serverless; a RPC de cota é service_role-only.
 - A chave própria fica no `localStorage`; como qualquer credencial no navegador, ela pode ser lida por XSS ou por quem tiver acesso ao dispositivo. Use uma chave com limite de gasto e revogue se o dispositivo for compartilhado. A chave é removida no logout e ao apagar os dados.
 - A foto é comprimida no navegador antes do envio, mas ainda sai do dispositivo. Não envie fotos com pessoas identificáveis sem necessidade.
 
@@ -381,7 +381,7 @@ supabase/config.toml             verify_jwt da função assistente legada
 supabase/migrations/             tabelas viva_data, viva_foods e viva_reports com RLS
 supabase/functions/assistente/   função legada de IA com chave do servidor
 scripts/deploy-backend.sh        publica migração, segredos e função
-tests/rls.test.mjs               RLS em Postgres real (PGlite)
+tests/rls.test.mjs               RLS em PostgreSQL via PGlite (WASM)
 tests/foods.test.mjs             base de alimentos e fontes
 tests/ai-proxy.test.mjs          contrato do proxy de IA e visão
 tests/food-api.test.mjs          contrato da busca de alimentos fora da tabela
