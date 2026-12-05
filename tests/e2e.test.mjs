@@ -2015,6 +2015,26 @@ await check("23d. revogar o consentimento desliga a IA e impede novas chamadas",
   await setConfig({ aiEndpoint: "", aiServer: null });
 });
 
+await check("23e. IA desligada não habilita análise por foto", async () => {
+  await resetAll();
+  const base = demoState();
+  await seed({ ...base, profile: { ...base.profile, aiEnabled: false, aiChoice: "off" } });
+  await setConfig({
+    aiEndpoint: "/api/ai",
+    aiServer: { configured: true, provider: "openai", model: "gpt-4o-mini", vision: true }
+  });
+  const page = await newPage();
+  await login(page, "A");
+  await waitMain(page);
+  await goView(page, "alimentacao");
+  await page.waitForFunction(() => document.getElementById("photo-status").textContent.includes("IA desligada"), { timeout: 5000 });
+  assert(await page.$eval("#photo-analyze", (element) => element.disabled), "análise por foto deve ficar desabilitada sem consentimento");
+  assert((await textOf(page, "#photo-note")).includes("Ligue a IA"), "nota deve orientar a ligar a IA");
+  equal((await getState()).aiCalls, 0, "não deveria chamar a IA sem consentimento");
+  await page.close();
+  await setConfig({ aiEndpoint: "", aiServer: null });
+});
+
 await check("23. nenhuma exceção de página durante os testes", async () => {
   assert(pageErrors.length === 0, pageErrors.join(" | "));
 });
