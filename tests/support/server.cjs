@@ -73,6 +73,7 @@ const state = {
   },
   foodCalls: 0,
   foodQueries: [],
+  deleteMode: "ok",
   reports: [],
   reportRows: [],
   reportDeletes: [],
@@ -112,6 +113,7 @@ function reset() {
   state.foodMode = "ok";
   state.foodCalls = 0;
   state.foodQueries = [];
+  state.deleteMode = "ok";
   state.reports = [];
   state.reportRows = [];
   state.reportDeletes = [];
@@ -290,6 +292,7 @@ const server = http.createServer(async (req, res) => {
     if ("emailConfirm" in body) state.emailConfirm = !!body.emailConfirm;
     if (body.aiMode) state.aiMode = body.aiMode;
     if (body.foodMode) state.foodMode = body.foodMode;
+    if (body.deleteMode) state.deleteMode = body.deleteMode;
     if (body.foodResult) state.foodResult = body.foodResult;
     if (typeof body.aiAnswer === "string") state.aiAnswer = body.aiAnswer;
     if (typeof body.mealAnswer === "string") state.mealAnswer = body.mealAnswer;
@@ -553,6 +556,10 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method !== "POST") {
       json(res, { message: "method not allowed" }, 405);
+      return;
+    }
+    if (state.deleteMode === "fail") {
+      json(res, { message: "temporary failure" }, 503);
       return;
     }
     state.rows.delete(userId);
