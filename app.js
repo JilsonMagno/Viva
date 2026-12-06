@@ -18,7 +18,7 @@
   const LS_PKCE = "viva.pkce.v2";
   const LS_VIEW = "viva.view.v2";
   const VERSION = 2;
-  const APP_VERSION = "2.24.1";
+  const APP_VERSION = "2.24.3";
   const SAVE_DELAY = 700;
   const CHAT_MAX = 60;
 
@@ -149,7 +149,7 @@
   function emptyState() {
     return {
       version: VERSION,
-      profile: { name: "", age: null, heightCm: null, weightKg: null, goal: "maintain", aiEnabled: false, aiChoice: "auto", onboardedAt: null },
+      profile: { name: "", age: null, heightCm: null, weightKg: null, goal: "maintain", aiEnabled: false, aiChoice: "off", onboardedAt: null },
       targets: null,
       days: {},
       weights: [],
@@ -165,10 +165,13 @@
   function migrate(raw) {
     const base = emptyState();
     if (!raw || typeof raw !== "object") return base;
+    const rawProfile = raw.profile && typeof raw.profile === "object" ? raw.profile : {};
+    const profile = { ...base.profile, ...rawProfile };
+    if (!Object.prototype.hasOwnProperty.call(rawProfile, "aiChoice")) profile.aiChoice = profile.aiEnabled ? "on" : "off";
     const state = {
       ...base,
       ...raw,
-      profile: { ...base.profile, ...(raw.profile || {}) },
+      profile,
       targets: raw.targets && typeof raw.targets === "object" ? raw.targets : null,
       days: raw.days && typeof raw.days === "object" ? raw.days : {},
       weights: Array.isArray(raw.weights) ? raw.weights : [],
@@ -530,7 +533,7 @@
     show("screen-main");
     setView(currentView || localStorage.getItem(LS_VIEW) || "hoje");
     renderAll();
-    loadAIServerConfig().then(enableAIOnce);
+    loadAIServerConfig();
   }
 
   function setView(view) {
@@ -560,7 +563,7 @@
         });
       } catch { /* sair localmente mesmo sem rede */ }
     }
-    if (user) clearAIKey();
+    clearLocalUserData();
     storeSession(null);
     state = null;
     user = null;
@@ -618,10 +621,8 @@
     const button = $("#onb-submit");
     button.disabled = true;
     button.textContent = "Salvando…";
-    await loadAIServerConfig();
     state = emptyState();
-    const aiEnabled = !!(AI_SERVER || loadAIKey());
-    state.profile = { ...profile, aiEnabled, aiChoice: aiEnabled ? "on" : "auto", onboardedAt: nowIso() };
+    state.profile = { ...profile, aiEnabled: false, aiChoice: "off", onboardedAt: nowIso() };
     state.targets = calcTargets(profile);
     state.weights = [{ date: ymd(), kg: profile.weightKg }];
     const ok = await saveNow();
@@ -646,9 +647,10 @@
       weightKg: parseNum($("#pf-weight").value),
       goal: $("#pf-goal").value
     };
-    if (AI_ENDPOINT && !AI_SERVER && !loadAIKey()) await loadAIServerConfig();
-    profile.aiEnabled = $("#pf-ai").checked && (!AI_ENDPOINT || !!AI_SERVER || !!loadAIKey());
-    profile.aiChoice = profile.aiEnabled ? "on" : "off";
+    const requestedAI = $("#pf-ai").checked;
+    if (AI_ENDPOINT && requestedAI && !AI_SERVER && !loadAIKey()) await loadAIServerConfig();
+    profile.aiEnabled = requestedAI;
+    profile.aiChoice = requestedAI ? "on" : "off";
     const errors = validateProfile(profile);
     markFields(errors, { age: "pf-age", height: "pf-height", weight: "pf-weight" });
     const errorBox = $("#profile-error");
@@ -1729,8 +1731,8 @@
 
   const WELCOME = "Oi! Eu sou a Viva. Posso anotar refeições, água, treino e peso, responder perguntas com pesquisa na web quando a IA está ligada e montar uma lista de compras com orçamento. Ex.: “comi 2 ovos e um pão”, “bebi 500 ml de água”, “pesquise sobre creatina” ou “tenho R$ 150 para compras”.";
 
-  function aiStoreKey() {
-    return `${AI_STORE}:${user?.id || "local"}`;
+  function aiStoreKey(userId = user?.id) {
+    return `${AI_STORE}:${userId || "local"}`;
   }
 
   function loadAIKey() {
@@ -1750,6 +1752,36 @@
 
   function clearAIKey() {
     localStorage.removeItem(aiStoreKey());
+  }
+
+  function preImportBackupKey(userId = user?.id) {
+    return `viva.pre-import.backup:${userId || "local"}`;
+  }
+
+  function hasOtherAccountLocalData(userId) {
+    const current = userId || "local";
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      const aiOwner = key.startsWith(`${AI_STORE}:`) ? key.slice(AI_STORE.length + 1) : null;
+      const backupOwner = key.startsWith("viva.pre-import.backup:") ? key.slice("viva.pre-import.backup:".length) : null;
+      if ((aiOwner && aiOwner !== current) || (backupOwner && backupOwner !== current)) return true;
+    }
+    return false;
+  }
+
+  function clearLocalUserData() {
+    try {
+      const userId = user?.id || "local";
+      localStorage.removeItem(aiStoreKey(userId));
+      localStorage.removeItem(preImportBackupKey(userId));
+      // Chaves antigas não têm dono. Só remova quando não houver outra conta no navegador.
+      if (!hasOtherAccountLocalData(userId)) {
+        localStorage.removeItem(AI_STORE);
+        localStorage.removeItem("viva.pre-import.backup");
+      }
+      localStorage.removeItem(LS_VIEW);
+    } catch { /* armazenamento indisponível */ }
   }
 
   function activeAIConfig() {
@@ -1773,16 +1805,6 @@
     return !!activeAIConfig()?.vision;
   }
 
-  function enableAIOnce() {
-    if (!state?.profile || state.profile.aiEnabled || state.profile.aiChoice === "off") return;
-    if (!AI_SERVER && !loadAIKey()) return;
-    state.profile.aiEnabled = true;
-    state.profile.aiChoice = "on";
-    queueSave();
-    renderChat();
-    renderAISettings();
-  }
-
   async function loadAIServerConfig() {
     if (!AI_ENDPOINT) return null;
     try {
@@ -1794,12 +1816,6 @@
         : null;
     } catch {
       return AI_SERVER;
-    }
-    if (AI_ENDPOINT && !AI_SERVER && !loadAIKey() && state?.profile?.aiEnabled) {
-      state.profile.aiEnabled = false;
-      state.profile.aiChoice = "auto";
-      queueSave();
-      renderChat();
     }
     if (state) renderAISettings();
     return AI_SERVER;
@@ -2025,6 +2041,10 @@
           sessionLost();
           return "Sua sessão expirou. Entre de novo.";
         }
+        if (dirty) {
+          const saved = await saveNow();
+          if (!saved) return "Não consegui confirmar seu consentimento de IA. Tente de novo.";
+        }
         const provider = config.provider || "openai";
         const model = config.model || "";
         const payload = {
@@ -2048,6 +2068,14 @@
           if (data?.error === "provider_error") return "A IA do app foi recusada. Tente de novo em instantes.";
           sessionLost();
           return "Sua sessão expirou. Entre de novo.";
+        }
+        if (res.status === 403 && data?.error === "ai_consent_required") {
+          state.profile.aiEnabled = false;
+          state.profile.aiChoice = "off";
+          queueSave();
+          renderChat();
+          renderAISettings();
+          return "A IA está desligada nesta conta. Ligue em Perfil para usar.";
         }
         if (res.status === 503 && data?.error === "ai_not_configured") {
           return "A IA do app ainda não foi configurada. Enquanto isso, posso responder sobre proteína, calorias, água e sugestão de jantar.";
@@ -2323,7 +2351,6 @@
 
   async function handleMessage(text) {
     if (!state.profile.aiEnabled && AI_ENDPOINT && !AI_SERVER && !loadAIKey()) await loadAIServerConfig();
-    enableAIOnce();
     const norm = normalize(text);
     const question = isQuestion(text);
     const shopping = parseBudgetQuestion(text);
@@ -2502,33 +2529,20 @@
       screen: currentView,
       question: question?.text || "",
       answer: answer?.text || "",
-      conversation: messages.slice(Math.max(0, index - 5), index + 1).map((message) => ({
-        role: message.role,
-        text: message.text,
-        at: message.at
-      })),
       profile: state.profile ? {
         age: state.profile.age,
-        heightCm: state.profile.heightCm,
-        weightKg: state.profile.weightKg,
         goal: state.profile.goal,
         aiEnabled: !!state.profile.aiEnabled
       } : null,
-      targets: state.targets,
       today: {
         totals: dayTotals(),
         meals: (day.meals || []).map((meal) => ({
           label: meal.label,
-          items: (meal.items || []).map((item) => ({
-            name: item.name,
-            grams: item.grams,
-            kcal: item.kcal,
-            source: item.source
-          }))
+          itemCount: (meal.items || []).length
         }))
       },
       userAgent: navigator.userAgent,
-      url: location.href
+      url: `${location.origin}${location.pathname}`
     };
   }
 
@@ -3375,7 +3389,9 @@
         ? `IA incluída no app (${providerLabel})${AI_SERVER.vision ? " · aceita fotos" : " · sem fotos"}. Você não precisa colar chave.`
         : !AI_ENDPOINT
           ? "IA via função do Supabase. Nenhuma chave necessária."
-          : "A IA do app não está configurada. Você pode usar sua própria chave abaixo.";
+          : state?.profile?.aiEnabled
+            ? "A IA do app está temporariamente indisponível. Sua escolha foi mantida; as respostas locais continuam."
+            : "A IA do app não está configurada. Você pode usar sua própria chave abaixo.";
     }
     const switchNote = $("#ai-switch-note");
     if (switchNote) {
@@ -3385,12 +3401,14 @@
           ? (state?.profile?.aiEnabled
               ? "Usando a IA incluída no app. Nenhuma chave necessária."
               : "Disponível. Toque para ligar as perguntas abertas.")
-          : "Adicione uma chave para liberar perguntas abertas.";
+          : state?.profile?.aiEnabled
+            ? "Escolha mantida. A IA volta a funcionar quando o servidor estiver disponível."
+            : "Adicione uma chave para liberar perguntas abertas.";
     }
     const toggle = $("#pf-ai");
     if (toggle) {
       toggle.disabled = !available;
-      toggle.checked = available && !!state?.profile?.aiEnabled;
+      toggle.checked = !!state?.profile?.aiEnabled;
     }
     const providerSelect = $("#ai-provider");
     if (providerSelect) providerSelect.value = provider;
@@ -3440,17 +3458,20 @@
   }
 
   function clearAISettings() {
+    const wasEnabled = !!state?.profile?.aiEnabled;
     clearAIKey();
-    if (state?.profile) {
-      state.profile.aiEnabled = !!AI_SERVER;
-      state.profile.aiChoice = AI_SERVER ? "on" : "auto";
+    if (state?.profile && wasEnabled && !AI_SERVER && AI_ENDPOINT) {
+      state.profile.aiEnabled = false;
+      state.profile.aiChoice = "off";
     }
     const toggle = $("#pf-ai");
     if (toggle) toggle.checked = !!state?.profile?.aiEnabled;
     if (state) queueSave();
     renderChat();
     renderAISettings();
-    toast(AI_SERVER ? "Chave própria removida. A IA do app continua disponível." : "Chave removida. IA desligada.");
+    toast(wasEnabled && AI_SERVER
+      ? "Chave própria removida. A IA do app continua disponível."
+      : wasEnabled ? "Chave removida. A IA fica desligada até você ligar de novo." : "Chave removida.");
   }
 
   function updatePhotoAvailability() {
@@ -3458,6 +3479,12 @@
     const analyze = $("#photo-analyze");
     const note = $("#photo-note");
     if (!status) return;
+    if (!state?.profile?.aiEnabled) {
+      status.textContent = "IA desligada";
+      if (analyze) analyze.disabled = true;
+      if (note) note.textContent = "Ligue a IA em Perfil para calcular por foto.";
+      return;
+    }
     const config = activeAIConfig();
     if (!config) {
       status.textContent = "IA não configurada";
@@ -3619,6 +3646,11 @@
   }
 
   async function analyzeDishPhoto() {
+    if (!state?.profile?.aiEnabled) {
+      updatePhotoAvailability();
+      toast("Ligue a IA em Perfil para calcular por foto.");
+      return;
+    }
     if (!PHOTO.dataUrl || photoBusy) return;
     photoBusy = true;
     updatePhotoAvailability();
@@ -3878,7 +3910,7 @@
     try {
       const backup = { app: "Viva", version: VERSION, exportedAt: nowIso(), account: { email: user?.email || "" }, data: previous };
       downloadJSON(backup, `viva-antes-importacao-${ymd()}.json`);
-      try { localStorage.setItem("viva.pre-import.backup", JSON.stringify(backup)); } catch { /* backup local opcional */ }
+      try { localStorage.setItem(preImportBackupKey(), JSON.stringify(backup)); } catch { /* backup local opcional */ }
     } catch { /* o backup em arquivo pode ser bloqueado pelo navegador */ }
     state = pendingImport;
     selectedDayKey = ymd();
@@ -3911,7 +3943,7 @@
       deleteArmed = Date.now() + 5000;
       button.dataset.armed = "true";
       button.textContent = "Toque de novo para apagar tudo";
-      $("#delete-hint").textContent = "Você tem 5 segundos para confirmar. Isso apaga o diário desta conta.";
+      $("#delete-hint").textContent = "Você tem 5 segundos para confirmar. Isso apaga o diário, os relatórios e a chave de IA desta conta.";
       setTimeout(() => { if (deleteArmed && Date.now() >= deleteArmed) disarmDelete(); }, 5100);
       return;
     }
@@ -3924,15 +3956,19 @@
     button.disabled = true;
     button.textContent = "Apagando…";
     try {
-      const res = await apiFetch(`/rest/v1/viva_data?user_id=eq.${user.id}`, { method: "DELETE" });
-      if (!res.ok && res.status !== 404) throw new ApiError("delete", res.status);
-      clearAIKey();
+      const res = await apiFetch("/rest/v1/rpc/viva_delete_my_data", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}"
+      });
+      if (!res.ok) throw new ApiError("delete", res.status);
+      clearLocalUserData();
       state = emptyState();
       const form = $("#profile-form");
       if (form) form.reset();
       prepareOnboarding();
       show("screen-onboarding");
-      toast("Dados apagados.");
+      toast("Dados e relatórios apagados.");
     } catch {
       toast("Não consegui apagar agora. Tente de novo.");
     } finally {
@@ -3969,10 +4005,7 @@
     if (AI_ENDPOINT && on && !AI_SERVER && !loadAIKey()) await loadAIServerConfig();
     const config = activeAIConfig();
     if (on && AI_ENDPOINT && !config) {
-      $("#pf-ai").checked = false;
-      state.profile.aiEnabled = false;
-      queueSave();
-      renderChat();
+      $("#pf-ai").checked = !!state.profile.aiEnabled;
       renderAISettings();
       toast("Adicione sua chave ou use a IA incluída no app. Enquanto isso, as respostas locais continuam.");
       return;

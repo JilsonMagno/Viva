@@ -42,7 +42,7 @@ async function apply(db, names) {
   for (const name of names) await db.exec(fs.readFileSync(new URL(name, dir), "utf8"));
 }
 
-console.log("\nMigrations da Viva (Postgres real via PGlite)\n");
+console.log("\nMigrations da Viva (PostgreSQL via PGlite (WASM))\n");
 
 await check("ordem completa em banco vazio", async () => {
   const db = await fresh();
@@ -127,7 +127,7 @@ if (has("20261122210000_harden_reports.sql")) {
       const constraints = await db.query("select count(*)::int as n from pg_constraint where conrelid = 'public.viva_reports'::regclass");
       const policies = await db.query("select count(*)::int as n from pg_policies where schemaname = 'public' and tablename = 'viva_reports'");
       assert(constraints.rows[0].n >= 7, "as constraints devem existir");
-      assert(policies.rows[0].n === 1, "deve haver exatamente uma policy de insert");
+      assert(policies.rows[0].n === 0, "não deve haver policy de insert direto para authenticated");
     } finally {
       await db.close();
     }

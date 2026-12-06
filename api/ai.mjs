@@ -116,6 +116,7 @@ const RATE_LIMIT = 30;
 const RATE_WINDOW = 60_000;
 const IMAGE_MAX_CHARS = 5_000_000;
 const CONTEXT_MAX_CHARS = 24_000;
+const USER_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function rateLimited(userId) {
   const now = Date.now();
@@ -129,6 +130,38 @@ function rateLimited(userId) {
     for (const [key, value] of RATE) if (now - value.start > RATE_WINDOW) RATE.delete(key);
   }
   return entry.count > RATE_LIMIT;
+}
+
+// A fonte de verdade do consentimento é o próprio perfil salvo em viva_data.
+// A consulta usa o JWT do usuário e a RLS de viva_data; o corpo da requisição
+// nunca é aceito como prova de autorização.
+// Perfis antigos sem aiChoice são aceitos apenas com aiEnabled === true.
+// "auto" é legado; valores desconhecidos são tratados como perfil malformado.
+function aiConsentAllowed(profile) {
+  if (!profile || typeof profile !== "object" || Array.isArray(profile)) return false;
+  if (profile.aiEnabled !== true) return false;
+  if (!Object.prototype.hasOwnProperty.call(profile, "aiChoice")) return true;
+  return profile.aiChoice === "on" || profile.aiChoice === "auto";
+}
+
+async function readAIConsent(userId, auth) {
+  try {
+    const url = `${SUPABASE_URL}/rest/v1/viva_data?select=data&user_id=eq.${encodeURIComponent(userId)}&limit=1`;
+    const response = await fetch(url, {
+      headers: { apikey: SUPABASE_KEY, Authorization: auth, Accept: "application/json" },
+      signal: AbortSignal.timeout(4000)
+    });
+    if (!response.ok) {
+      return { ok: false, status: response.status === 401 ? 401 : 503 };
+    }
+    const rows = await response.json().catch(() => null);
+    if (!Array.isArray(rows) || rows.length !== 1) {
+      return { ok: true, allowed: false };
+    }
+    return { ok: true, allowed: aiConsentAllowed(rows[0]?.data?.profile) };
+  } catch {
+    return { ok: false, status: 503 };
+  }
 }
 
 function json(res, status, body) {
@@ -216,18 +249,34 @@ export default async function handler(req, res) {
   const auth = req.headers.authorization || "";
   if (!auth.startsWith("Bearer ")) return json(res, 401, { error: "unauthorized" });
 
-  let userId = "anon";
+  let user = null;
   try {
     const userRes = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
       headers: { apikey: SUPABASE_KEY, Authorization: auth }
     });
     if (!userRes.ok) return json(res, 401, { error: "unauthorized" });
-    const user = await userRes.json().catch(() => null);
-    userId = user?.id || "anon";
+    user = await userRes.json().catch(() => null);
   } catch {
     return json(res, 503, { error: "supabase_unavailable" });
   }
-  if (rateLimited(userId)) return json(res, 429, { error: "rate_limited" });
+  if (!USER_ID_RE.test(String(user?.id || ""))) {
+    return json(res, 401, { error: "unauthorized" });
+  }
+
+  const consent = await readAIConsent(user.id, auth);
+  if (!consent.ok) {
+    return json(res, consent.status === 401 ? 401 : 503, {
+      error: consent.status === 401 ? "unauthorized" : "consent_unavailable"
+    });
+  }
+  if (!consent.allowed) {
+    return json(res, 403, { error: "ai_consent_required" });
+  }
+
+  if (rateLimited(user.id)) {
+    res.setHeader("Retry-After", "60");
+    return json(res, 429, { error: "rate_limited" });
+  }
 
   let body = req.body;
   if (typeof body === "string") {
